@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Fadel Muhamad Rifai | Portofolio 3D</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500&family=Source+Sans+3:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #0d0c0a; color: #ede5d8; }
+      #hud.hud-hidden { opacity: 0; visibility: hidden; pointer-events: none; }
+    </style>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <canvas id="renderCanvas" aria-label="Ruangan Gubuk Apokalips 3D Interaktif"></canvas>
+
+    <!-- Atmospheric vignette overlay (pointer-events: none) -->
+    <div id="vignette-overlay" aria-hidden="true"></div>
+
+    <!-- Loading Screen -->
+    <div id="loader" role="status" aria-live="polite">
+      <div class="loader-inner">
+        <div class="loader-mark">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 2L2 19h20L12 2z" />
+            <line x1="12" y1="9" x2="12" y2="13" />
+            <circle cx="12" cy="16.5" r="0.7" fill="currentColor" />
+          </svg>
+        </div>
+        <h1 class="loader-title">Gubuk Penyintas</h1>
+        <p class="loader-status" id="loader-status">Membangun gubuk, perkakas &amp; perimeter luar...</p>
+        <div class="loader-bar-track">
+          <div class="loader-bar-fill" id="loader-bar"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Receding Survival HUD -->
+    <div id="hud" class="hud-hidden">
+      <header class="hud-top">
+        <div class="hud-actions">
+          <button id="btn-flashlight" class="icon-btn" type="button" aria-pressed="false" title="Nyalakan / Matikan Senter (F)">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 6c0 2-2 2-2 4v10a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2V10c0-2-2-2-2-4V2h12v4z" />
+              <line x1="6" y1="6" x2="18" y2="6" />
+              <line x1="12" y1="12" x2="12" y2="12.01" />
+            </svg>
+            <span>Senter</span>
+            <kbd>F</kbd>
+          </button>
+
+          <button id="btn-audio" class="icon-btn" type="button" aria-pressed="false" title="Suara Suasana Apokalips (M)">
+            <svg id="icon-audio-off" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+              <line x1="23" y1="9" x2="17" y2="15" />
+              <line x1="17" y1="9" x2="23" y2="15" />
+            </svg>
+            <svg id="icon-audio-on" class="hidden" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+              <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+              <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+            </svg>
+            <span id="audio-label">Suara</span>
+          </button>
+
+          <button id="btn-perf" class="icon-btn" type="button" aria-pressed="false" title="Ubah Mode Grafis: Ringan / Tinggi">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+            </svg>
+            <span id="perf-label">Tinggi</span>
+          </button>
+
+          <button id="btn-help" class="icon-btn icon-only" type="button" aria-expanded="false" title="Panduan Kontrol">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="10" />
+              <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+              <line x1="12" y1="17" x2="12.01" y2="17" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Hover Label near cursor / center -->
+      <div id="hover-tooltip" class="hover-tooltip hidden" role="status" aria-live="polite">
+        <span id="tooltip-action" class="tooltip-action">Klik untuk periksa</span>
+        <strong id="tooltip-title"></strong>
+        <span id="tooltip-sub" class="tooltip-sub"></span>
+      </div>
+
+      <!-- Lightweight Top-Center Diegetic Hint Bar (when inspecting interactive 3D walls without sidebar) -->
+      <div id="diegetic-bar" class="diegetic-bar hidden" role="status" aria-live="polite">
+        <span id="diegetic-title" class="diegetic-title"></span>
+        <span class="diegetic-sep" aria-hidden="true">·</span>
+        <span id="diegetic-hint" class="diegetic-hint"></span>
+        <button id="btn-diegetic-back" class="diegetic-back-btn" type="button">Kembali <kbd>ESC</kbd></button>
+      </div>
+
+      <!-- Controls Popover -->
+      <aside id="help-panel" class="help-panel hidden" aria-label="Panduan Navigasi">
+        <div class="help-header">
+          <h2>Kontrol Eksplorasi</h2>
+          <button id="btn-close-help" class="close-btn" type="button" aria-label="Tutup panduan">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+        </div>
+        <ul class="help-list">
+          <li><kbd>Tahan &amp; Geser</kbd><span>Lihat sekeliling gubuk 360°</span></li>
+          <li><kbd>W A S D</kbd><span>Berjalan di dalam ruangan</span></li>
+          <li><kbd>Klik Objek</kbd><span>Periksa meja dev, rak server, papan profil, radio &amp; jendela</span></li>
+          <li><kbd>F</kbd><span>Nyalakan / matikan senter</span></li>
+          <li><kbd>ESC</kbd><span>Kembali dari tampilan inspeksi</span></li>
+        </ul>
+      </aside>
+
+      <!-- Slide-in Inspection Drawer (Portfolio Placeholders) -->
+      <aside id="inspection-drawer" class="drawer" aria-hidden="true">
+        <div class="drawer-header">
+          <div>
+            <h2 id="drawer-title">Stasiun</h2>
+            <p id="drawer-subtitle" class="drawer-subtitle"></p>
+          </div>
+          <button id="btn-close-drawer" class="close-btn" type="button" aria-label="Kembali ke ruangan (ESC)">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+        </div>
+        <div id="drawer-body" class="drawer-body"></div>
+        <div class="drawer-footer">
+          <span class="placeholder-tag">Data aktif</span>
+          <button id="btn-back-room" class="btn-secondary" type="button">Kembali ke Ruangan</button>
+        </div>
+      </aside>
+
+      <!-- Compact Floating Modal for Direct 3D Wall Items (Pinned Skill Notes & Project Detail Cards) -->
+      <div id="card-modal" class="card-modal hidden" role="dialog" aria-modal="true" aria-label="Detail Objek">
+        <div class="card-modal-backdrop" id="card-modal-backdrop"></div>
+        <div class="card-modal-box" id="card-modal-box"></div>
+      </div>
+
+      <!-- Fullscreen Image Lightbox for Project & Certificate Previews -->
+      <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true" aria-label="Pratinjau Gambar">
+        <div class="lightbox-backdrop" id="lightbox-backdrop"></div>
+        <div class="lightbox-content">
+          <div class="lightbox-bar">
+            <span id="lightbox-caption" class="lightbox-caption"></span>
+            <div class="lightbox-actions">
+              <button id="btn-lightbox-prev" class="lightbox-nav-btn hidden" type="button" aria-label="Sebelumnya">◀</button>
+              <button id="btn-lightbox-next" class="lightbox-nav-btn hidden" type="button" aria-label="Berikutnya">▶</button>
+              <button id="btn-close-lightbox" class="close-btn" type="button" aria-label="Tutup pratinjau">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="18" y1="6" x2="6" y2="18" />
+                  <line x1="6" y1="6" x2="18" y2="18" />
+                </svg>
+              </button>
+            </div>
+          </div>
+          <img id="lightbox-img" class="lightbox-img" alt="" />
+        </div>
+      </div>
+
+      <!-- Bottom Quick-Station Navigation Dock -->
+      <nav class="hud-dock" aria-label="Navigasi Stasiun Gubuk">
+        <button class="dock-btn active" data-station="overview" type="button">Ruangan</button>
+        <button class="dock-btn" data-station="workbench" type="button">Meja Dev</button>
+        <button class="dock-btn" data-station="corkboard" type="button">Profil &amp; Resume</button>
+        <button class="dock-btn" data-station="toolrack" type="button">Server &amp; Sertifikat</button>
+        <button class="dock-btn" data-station="radio" type="button">Radio &amp; Uplink</button>
+        <button class="dock-btn dock-alert" data-station="window" type="button">Pantau Zombi</button>
+      </nav>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
