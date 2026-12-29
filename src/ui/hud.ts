@@ -5,9 +5,12 @@ import { HoverTooltipInfo } from '../systems/interaction';
 export interface HudCallbacks {
   onSelectStation: (station: StationId) => void;
   onToggleFlashlight: () => boolean;
+  onToggleRain: () => boolean;
   onToggleAudio: () => boolean;
   onTogglePerformance: () => boolean;
   onSyncProject?: (projectIndex: number) => void;
+  onScrollBoard?: (dir: -1 | 1) => void;
+  onMoveInput?: (x: number, y: number) => void;
 }
 
 export interface HudController {
@@ -16,6 +19,8 @@ export interface HudController {
   setActiveStation: (station: StationId) => void;
   setHover: (info: HoverTooltipInfo | null, clientX: number, clientY: number) => void;
   syncFlashlightState: (enabled: boolean) => void;
+  syncRainState: (enabled: boolean) => void;
+  syncAudioState: (enabled: boolean) => void;
   syncPerformanceMode: (low: boolean) => void;
   openCertLightbox: (certIndex: number) => void;
   openProjectModal: (projectIndex: number) => void;
@@ -32,6 +37,7 @@ export function createHudController(callbacks: HudCallbacks): HudController {
   const hudEl = document.getElementById('hud')!;
 
   const flashlightBtn = document.getElementById('btn-flashlight')!;
+  const rainBtn = document.getElementById('btn-rain')!;
   const audioBtn = document.getElementById('btn-audio')!;
   const perfBtn = document.getElementById('btn-perf')!;
   const perfLabel = document.getElementById('perf-label')!;
@@ -49,7 +55,13 @@ export function createHudController(callbacks: HudCallbacks): HudController {
   const diegeticBar = document.getElementById('diegetic-bar')!;
   const diegeticTitle = document.getElementById('diegetic-title')!;
   const diegeticHint = document.getElementById('diegetic-hint')!;
+  const diegeticScrollGroup = document.getElementById('diegetic-scroll-group')!;
+  const diegeticUpBtn = document.getElementById('btn-diegetic-up')!;
+  const diegeticDownBtn = document.getElementById('btn-diegetic-down')!;
   const diegeticBackBtn = document.getElementById('btn-diegetic-back')!;
+
+  const touchJoystick = document.getElementById('touch-joystick')!;
+  const touchJoystickKnob = document.getElementById('touch-joystick-knob')!;
 
   const drawerEl = document.getElementById('inspection-drawer')!;
   const drawerTitle = document.getElementById('drawer-title')!;
@@ -649,9 +661,13 @@ export function createHudController(callbacks: HudCallbacks): HudController {
       drawerEl.classList.remove('open');
       drawerEl.setAttribute('aria-hidden', 'true');
       diegeticBar.classList.add('hidden');
+      diegeticScrollGroup.classList.add('hidden');
+      touchJoystick.classList.remove('hidden');
       return;
     }
 
+    touchJoystick.classList.add('hidden');
+    callbacks.onMoveInput?.(0, 0);
     helpPanel.classList.add('hidden');
     helpBtn.setAttribute('aria-expanded', 'false');
 
@@ -659,25 +675,27 @@ export function createHudController(callbacks: HudCallbacks): HudController {
     if (station === 'toolrack' || station === 'workbench' || station === 'corkboard') {
       drawerEl.classList.remove('open');
       drawerEl.setAttribute('aria-hidden', 'true');
+      diegeticScrollGroup.classList.toggle('hidden', station === 'corkboard');
       if (station === 'toolrack') {
         diegeticTitle.textContent = 'Dinding Sertifikat & Skill';
         diegeticHint.textContent =
-          'Scroll / klik ▲ ▼ untuk geser 15 sertifikat · Klik sertifikat atau pin note skill';
+          'Scroll / ketuk ▲ ▼ untuk geser 15 sertifikat · Ketuk sertifikat atau pin note skill';
       } else if (station === 'workbench') {
         diegeticTitle.textContent = 'Meja Dev & Papan Proyek';
         diegeticHint.textContent =
-          'Scroll / klik ▲ ▼ pada papan untuk 10 proyek · Klik kartu atau monitor untuk detail';
+          'Scroll / ketuk ▲ ▼ pada papan untuk 10 proyek · Ketuk kartu atau monitor untuk detail';
       } else {
         diegeticTitle.textContent = 'Papan Profil & Resume';
         diegeticHint.textContent =
-          'Klik kartu profil, tahap karier ISOmedik, atau lembar Resume (PDF) untuk lihat & unduh';
+          'Ketuk kartu profil, tahap karier ISOmedik, atau lembar Resume (PDF) untuk lihat & unduh';
       }
       diegeticBar.classList.remove('hidden');
       return;
     }
 
-    // Drawer stations (Corkboard career story, Radio Formspree contact, Window lookout telemetry)
+    // Drawer stations (Radio Formspree contact, Window lookout telemetry)
     diegeticBar.classList.add('hidden');
+    diegeticScrollGroup.classList.add('hidden');
     renderDrawerContent(station);
     drawerEl.classList.add('open');
     drawerEl.setAttribute('aria-hidden', 'false');
@@ -707,6 +725,16 @@ export function createHudController(callbacks: HudCallbacks): HudController {
     flashlightBtn.setAttribute('aria-pressed', String(enabled));
   };
 
+  const syncRainState = (enabled: boolean) => {
+    rainBtn.setAttribute('aria-pressed', String(enabled));
+  };
+
+  const syncAudioState = (active: boolean) => {
+    audioBtn.setAttribute('aria-pressed', String(active));
+    iconAudioOff.classList.toggle('hidden', active);
+    iconAudioOn.classList.toggle('hidden', !active);
+  };
+
   const syncPerformanceMode = (low: boolean) => {
     perfBtn.setAttribute('aria-pressed', String(low));
     perfLabel.textContent = low ? 'Ringan' : 'Tinggi';
@@ -717,13 +745,9 @@ export function createHudController(callbacks: HudCallbacks): HudController {
 
   // Event bindings
   const onFlashClick = () => syncFlashlightState(callbacks.onToggleFlashlight());
+  const onRainClick = () => syncRainState(callbacks.onToggleRain());
   const onPerfClick = () => syncPerformanceMode(callbacks.onTogglePerformance());
-  const onAudioClick = () => {
-    const active = callbacks.onToggleAudio();
-    audioBtn.setAttribute('aria-pressed', String(active));
-    iconAudioOff.classList.toggle('hidden', active);
-    iconAudioOn.classList.toggle('hidden', !active);
-  };
+  const onAudioClick = () => syncAudioState(callbacks.onToggleAudio());
 
   const toggleHelp = () => {
     const open = helpPanel.classList.toggle('hidden');
@@ -736,6 +760,55 @@ export function createHudController(callbacks: HudCallbacks): HudController {
   };
 
   const closeDrawer = () => callbacks.onSelectStation('overview');
+  const onDiegeticUp = () => callbacks.onScrollBoard?.(-1);
+  const onDiegeticDown = () => callbacks.onScrollBoard?.(1);
+
+  // Virtual touch joystick for smooth left-thumb interior walking on mobile & tablet
+  let joyPointerId: number | null = null;
+  const maxJoyRadius = 32;
+
+  const updateJoystick = (clientX: number, clientY: number) => {
+    const rect = touchJoystick.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const dx = clientX - cx;
+    const dy = clientY - cy;
+    const dist = Math.hypot(dx, dy);
+    const clamped = Math.min(maxJoyRadius, dist);
+    const ang = Math.atan2(dy, dx);
+    const kx = Math.cos(ang) * clamped;
+    const ky = Math.sin(ang) * clamped;
+    touchJoystickKnob.style.transform = `translate(${kx}px, ${ky}px)`;
+    callbacks.onMoveInput?.(kx / maxJoyRadius, -ky / maxJoyRadius);
+  };
+
+  const resetJoystick = () => {
+    joyPointerId = null;
+    touchJoystick.classList.remove('active');
+    touchJoystickKnob.style.transform = 'translate(0px, 0px)';
+    callbacks.onMoveInput?.(0, 0);
+  };
+
+  const onJoyDown = (e: PointerEvent) => {
+    e.stopPropagation();
+    if (joyPointerId !== null) return;
+    joyPointerId = e.pointerId;
+    touchJoystick.setPointerCapture(e.pointerId);
+    touchJoystick.classList.add('active');
+    updateJoystick(e.clientX, e.clientY);
+  };
+
+  const onJoyMove = (e: PointerEvent) => {
+    if (e.pointerId !== joyPointerId) return;
+    e.stopPropagation();
+    updateJoystick(e.clientX, e.clientY);
+  };
+
+  const onJoyUp = (e: PointerEvent) => {
+    if (e.pointerId !== joyPointerId) return;
+    e.stopPropagation();
+    resetJoystick();
+  };
 
   const onLightboxPrev = () => {
     if (activeCertIndex !== null) openCertLightbox(activeCertIndex - 1);
@@ -763,19 +836,28 @@ export function createHudController(callbacks: HudCallbacks): HudController {
       openCertLightbox(activeCertIndex + 1);
     } else if (e.key.toLowerCase() === 'f') {
       syncFlashlightState(callbacks.onToggleFlashlight());
+    } else if (e.key.toLowerCase() === 'r') {
+      syncRainState(callbacks.onToggleRain());
     } else if (e.key.toLowerCase() === 'm') {
       onAudioClick();
     }
   };
 
   flashlightBtn.addEventListener('click', onFlashClick);
+  rainBtn.addEventListener('click', onRainClick);
   audioBtn.addEventListener('click', onAudioClick);
   perfBtn.addEventListener('click', onPerfClick);
   helpBtn.addEventListener('click', toggleHelp);
   closeHelpBtn.addEventListener('click', closeHelp);
   closeDrawerBtn.addEventListener('click', closeDrawer);
   backRoomBtn.addEventListener('click', closeDrawer);
+  diegeticUpBtn.addEventListener('click', onDiegeticUp);
+  diegeticDownBtn.addEventListener('click', onDiegeticDown);
   diegeticBackBtn.addEventListener('click', closeDrawer);
+  touchJoystick.addEventListener('pointerdown', onJoyDown);
+  touchJoystick.addEventListener('pointermove', onJoyMove);
+  touchJoystick.addEventListener('pointerup', onJoyUp);
+  touchJoystick.addEventListener('pointercancel', onJoyUp);
   cardModalBackdrop.addEventListener('click', closeCardModal);
   closeLightboxBtn.addEventListener('click', closeLightbox);
   lightboxBackdrop.addEventListener('click', closeLightbox);
@@ -798,6 +880,8 @@ export function createHudController(callbacks: HudCallbacks): HudController {
     setActiveStation,
     setHover,
     syncFlashlightState,
+    syncRainState,
+    syncAudioState,
     syncPerformanceMode,
     openCertLightbox,
     openProjectModal,
@@ -806,13 +890,20 @@ export function createHudController(callbacks: HudCallbacks): HudController {
     isModalOpen,
     dispose: () => {
       flashlightBtn.removeEventListener('click', onFlashClick);
+      rainBtn.removeEventListener('click', onRainClick);
       audioBtn.removeEventListener('click', onAudioClick);
       perfBtn.removeEventListener('click', onPerfClick);
       helpBtn.removeEventListener('click', toggleHelp);
       closeHelpBtn.removeEventListener('click', closeHelp);
       closeDrawerBtn.removeEventListener('click', closeDrawer);
       backRoomBtn.removeEventListener('click', closeDrawer);
+      diegeticUpBtn.removeEventListener('click', onDiegeticUp);
+      diegeticDownBtn.removeEventListener('click', onDiegeticDown);
       diegeticBackBtn.removeEventListener('click', closeDrawer);
+      touchJoystick.removeEventListener('pointerdown', onJoyDown);
+      touchJoystick.removeEventListener('pointermove', onJoyMove);
+      touchJoystick.removeEventListener('pointerup', onJoyUp);
+      touchJoystick.removeEventListener('pointercancel', onJoyUp);
       cardModalBackdrop.removeEventListener('click', closeCardModal);
       closeLightboxBtn.removeEventListener('click', closeLightbox);
       lightboxBackdrop.removeEventListener('click', closeLightbox);

@@ -2,8 +2,8 @@
 <html lang="id">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Fadel Muhamad Rifai | Portofolio 3D</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Fadel Muhamad Rifai, S.Kom | Portofolio 3D</title>
     <link rel="icon" type="image/x-icon" href="/favicon.ico" />
     <link rel="icon" type="image/png" sizes="192x192" href="/favicon.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -56,6 +56,15 @@
             <kbd>F</kbd>
           </button>
 
+          <button id="btn-rain" class="icon-btn" type="button" aria-pressed="true" title="Nyalakan / Matikan Hujan & Refleksi Basah (R)">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M16 13v8M8 13v8M12 15v8" />
+              <path d="M20 16.58A5 5 0 0 0 18 7h-1.26A8 8 0 1 0 4 15.25" />
+            </svg>
+            <span>Hujan</span>
+            <kbd>R</kbd>
+          </button>
+
           <button id="btn-audio" class="icon-btn" type="button" aria-pressed="false" title="Suara Suasana Apokalips (M)">
             <svg id="icon-audio-off" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
@@ -99,7 +108,18 @@
         <span id="diegetic-title" class="diegetic-title"></span>
         <span class="diegetic-sep" aria-hidden="true">·</span>
         <span id="diegetic-hint" class="diegetic-hint"></span>
+        <div id="diegetic-scroll-group" class="diegetic-scroll-group hidden">
+          <button id="btn-diegetic-up" class="diegetic-scroll-btn" type="button" aria-label="Geser ke atas">▲</button>
+          <button id="btn-diegetic-down" class="diegetic-scroll-btn" type="button" aria-label="Geser ke bawah">▼</button>
+        </div>
         <button id="btn-diegetic-back" class="diegetic-back-btn" type="button">Kembali <kbd>ESC</kbd></button>
+      </div>
+
+      <!-- Virtual Touch Joystick (shown only on touch devices in free-roam overview mode) -->
+      <div id="touch-joystick" class="touch-joystick" aria-label="Joystick jalan sentuh" role="application">
+        <div class="touch-joystick-ring">
+          <div id="touch-joystick-knob" class="touch-joystick-knob"></div>
+        </div>
       </div>
 
       <!-- Controls Popover -->
@@ -114,10 +134,11 @@
           </button>
         </div>
         <ul class="help-list">
-          <li><kbd>Tahan &amp; Geser</kbd><span>Lihat sekeliling gubuk 360°</span></li>
-          <li><kbd>W A S D</kbd><span>Berjalan di dalam ruangan</span></li>
-          <li><kbd>Klik Objek</kbd><span>Periksa meja dev, rak server, papan profil, radio &amp; jendela</span></li>
+          <li><kbd>Geser Layar</kbd><span>Lihat sekeliling gubuk 360°</span></li>
+          <li><kbd>WASD / Joystick</kbd><span>Berjalan di dalam ruangan</span></li>
+          <li><kbd>Ketuk / Klik</kbd><span>Periksa meja dev, rak server, papan profil, radio &amp; jendela</span></li>
           <li><kbd>F</kbd><span>Nyalakan / matikan senter</span></li>
+          <li><kbd>R</kbd><span>Nyalakan / matikan hujan &amp; refleksi basah</span></li>
           <li><kbd>ESC</kbd><span>Kembali dari tampilan inspeksi</span></li>
         </ul>
       </aside>

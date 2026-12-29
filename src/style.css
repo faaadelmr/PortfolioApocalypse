@@ -30,6 +30,7 @@ html,
 body {
   width: 100%;
   height: 100%;
+  height: 100dvh;
   margin: 0;
   padding: 0;
   overflow: hidden;
@@ -37,7 +38,9 @@ body {
   color: var(--text-bone);
   font-family: var(--font-body);
   -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
   user-select: none;
+  overscroll-behavior: none;
 }
 
 ::selection {
@@ -946,6 +949,91 @@ kbd {
   color: var(--text-ash);
 }
 
+.diegetic-scroll-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.diegetic-scroll-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 28px;
+  padding: 0;
+  border-radius: 5px;
+  border: 1px solid var(--border-rust);
+  background: rgba(226, 141, 64, 0.14);
+  color: #ffdbb5;
+  font-size: 0.72rem;
+  cursor: pointer;
+  transition: background-color 0.16s, border-color 0.16s;
+}
+
+.diegetic-scroll-btn:hover,
+.diegetic-scroll-btn:active {
+  background: rgba(226, 141, 64, 0.32);
+  border-color: var(--border-strong);
+}
+
+/* Virtual Touch Joystick (visible only on touch devices in free-roam overview mode) */
+.touch-joystick {
+  display: none;
+  position: absolute;
+  left: calc(18px + env(safe-area-inset-left, 0px));
+  bottom: calc(82px + env(safe-area-inset-bottom, 0px));
+  width: 104px;
+  height: 104px;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  touch-action: none;
+  z-index: 16;
+  opacity: 0.74;
+  transition: opacity 0.2s ease;
+}
+
+.touch-joystick.active {
+  opacity: 1;
+}
+
+.touch-joystick-ring {
+  width: 96px;
+  height: 96px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(226, 141, 64, 0.08) 0%, rgba(16, 14, 11, 0.68) 100%);
+  border: 1.5px solid rgba(217, 138, 67, 0.45);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48), inset 0 0 12px rgba(226, 141, 64, 0.1);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.touch-joystick-knob {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, rgba(255, 212, 160, 0.9), rgba(212, 122, 46, 0.85));
+  border: 1.5px solid rgba(255, 230, 198, 0.75);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+  will-change: transform;
+}
+
+@media (pointer: coarse) {
+  .touch-joystick {
+    display: flex;
+  }
+
+  .icon-btn kbd,
+  .diegetic-back-btn kbd {
+    display: none;
+  }
+}
+
 /* Compact Floating Card Modal (Skill Pin Notes & Project Detail Cards — No Sidebar!) */
 .card-modal {
   position: fixed;
@@ -1099,7 +1187,7 @@ kbd {
 /* Bottom Station Dock */
 .hud-dock {
   position: absolute;
-  bottom: 20px;
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -1114,6 +1202,12 @@ kbd {
   pointer-events: auto;
   max-width: calc(100vw - 24px);
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.hud-dock::-webkit-scrollbar {
+  display: none;
 }
 
 .dock-btn {
@@ -1128,6 +1222,7 @@ kbd {
   letter-spacing: 0.04em;
   text-transform: uppercase;
   white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: color 0.18s, background-color 0.18s, border-color 0.18s;
 }
@@ -1150,11 +1245,51 @@ kbd {
   border-color: rgba(200, 75, 56, 0.55);
 }
 
+/* Tablet & Small Laptop Layout (no overlap between top buttons & diegetic bar) */
+@media (max-width: 1080px) {
+  .hud-top {
+    top: calc(14px + env(safe-area-inset-top, 0px));
+    left: calc(14px + env(safe-area-inset-left, 0px));
+    right: calc(14px + env(safe-area-inset-right, 0px));
+  }
+
+  .diegetic-bar {
+    top: calc(62px + env(safe-area-inset-top, 0px));
+    left: calc(14px + env(safe-area-inset-left, 0px));
+    right: calc(14px + env(safe-area-inset-right, 0px));
+    transform: none;
+    max-width: none;
+    justify-content: space-between;
+  }
+
+  .diegetic-hint {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .drawer {
+    top: calc(66px + env(safe-area-inset-top, 0px));
+    bottom: calc(78px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+/* Mobile Layout */
 @media (max-width: 720px) {
   .hud-top {
-    top: 12px;
-    left: 12px;
-    right: 12px;
+    top: calc(10px + env(safe-area-inset-top, 0px));
+    left: calc(10px + env(safe-area-inset-left, 0px));
+    right: calc(10px + env(safe-area-inset-right, 0px));
+  }
+
+  .hud-actions {
+    gap: 7px;
+  }
+
+  .icon-btn {
+    height: 40px;
+    min-width: 40px;
+    padding: 0 10px;
+    justify-content: center;
   }
 
   .icon-btn span,
@@ -1162,17 +1297,158 @@ kbd {
     display: none;
   }
 
-  .drawer {
-    top: auto;
+  .diegetic-bar {
+    top: calc(58px + env(safe-area-inset-top, 0px));
+    left: calc(10px + env(safe-area-inset-left, 0px));
+    right: calc(10px + env(safe-area-inset-right, 0px));
+    padding: 7px 10px 7px 12px;
+    gap: 8px;
+  }
+
+  .diegetic-title {
+    font-size: 0.9rem;
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .diegetic-sep,
+  .diegetic-hint {
+    display: none;
+  }
+
+  .diegetic-scroll-btn {
+    width: 34px;
+    height: 32px;
+    font-size: 0.8rem;
+  }
+
+  .diegetic-back-btn {
+    min-height: 32px;
+    padding: 5px 10px;
+  }
+
+  .help-panel {
+    top: calc(58px + env(safe-area-inset-top, 0px));
     left: 12px;
     right: 12px;
-    bottom: 74px;
     width: auto;
-    max-height: 58vh;
-    transform: translateY(calc(100% + 24px));
+    max-width: 340px;
+    margin-left: auto;
+  }
+
+  .drawer {
+    top: auto;
+    left: calc(10px + env(safe-area-inset-left, 0px));
+    right: calc(10px + env(safe-area-inset-right, 0px));
+    bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+    width: auto;
+    max-height: 55dvh;
+    transform: translateY(calc(100% + 28px));
   }
 
   .drawer.open {
     transform: translateY(0);
+  }
+
+  .drawer-header {
+    padding: 14px 16px 10px;
+  }
+
+  .drawer-header h2 {
+    font-size: 1.38rem;
+  }
+
+  .drawer-body {
+    padding: 14px 16px;
+  }
+
+  .hud-dock {
+    bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+    max-width: calc(100vw - 16px);
+    padding: 4px;
+  }
+
+  .dock-btn {
+    padding: 8px 11px;
+    font-size: 0.86rem;
+    min-height: 36px;
+  }
+
+  .touch-joystick {
+    left: calc(12px + env(safe-area-inset-left, 0px));
+    bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+    width: 96px;
+    height: 96px;
+  }
+
+  .touch-joystick-ring {
+    width: 88px;
+    height: 88px;
+  }
+
+  .touch-joystick-knob {
+    width: 36px;
+    height: 36px;
+  }
+
+  .card-modal,
+  .lightbox {
+    padding: 12px;
+  }
+
+  .card-modal-box {
+    width: 100%;
+    max-height: 86dvh;
+  }
+
+  .card-modal-box.cv-modal-card {
+    width: 100%;
+    height: 86dvh;
+    max-height: 86dvh;
+  }
+
+  .card-modal-head {
+    padding: 13px 14px 10px;
+    flex-wrap: wrap;
+  }
+
+  .card-modal-title {
+    font-size: 1.3rem;
+  }
+
+  .card-modal-body {
+    padding: 13px 14px 14px;
+  }
+
+  .card-modal-footer {
+    padding: 10px 14px;
+    flex-wrap: wrap;
+  }
+
+  .lightbox-content {
+    max-width: 100%;
+    max-height: 88dvh;
+  }
+
+  .lightbox-bar {
+    padding: 10px 12px;
+  }
+
+  .lightbox-caption {
+    font-size: 0.96rem;
+    line-height: 1.25;
+  }
+
+  .lightbox-nav-btn {
+    min-height: 34px;
+    padding: 6px 12px;
+  }
+}
+
+@media (max-width: 520px) {
+  .telemetry-grid {
+    grid-template-columns: 1fr;
   }
 }

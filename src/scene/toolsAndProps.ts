@@ -1,10 +1,18 @@
 import {
+  Color3,
+  DynamicTexture,
+  Effect,
+  Engine,
+  GlowLayer,
   Mesh,
   MeshBuilder,
   Scene,
+  ShaderMaterial,
   ShadowGenerator,
+  StandardMaterial,
   TransformNode,
   Vector3,
+  VertexBuffer,
 } from '@babylonjs/core';
 import { SKILL_PIN_NOTES, SkillPinNote, StationId } from '../data/portfolioData';
 import { MaterialLibrary } from './materials';
@@ -61,7 +69,8 @@ export function buildToolsAndProps(
   scene: Scene,
   mats: MaterialLibrary,
   shadowGen?: ShadowGenerator,
-  onActiveProjectChange?: (idx: number) => void
+  onActiveProjectChange?: (idx: number) => void,
+  glowLayer?: GlowLayer
 ): PropsResult {
   const root = new TransformNode('propsRoot', scene);
   const disposables: Array<{ dispose: () => void }> = [];
@@ -93,6 +102,218 @@ export function buildToolsAndProps(
       else m.receiveShadows = true;
       return tagStation(m, stationId, bucket);
     };
+
+  // Shared additive radial tungsten corona sprite & soft Fresnel volumetric light-cone shader
+  // (works in both High & Low-End modes so lamps always radiate visible warm incandescent light!)
+  const bulbCoronaTex = new DynamicTexture('tungstenCoronaTex', 128, scene, false);
+  const bcCtx = bulbCoronaTex.getContext() as CanvasRenderingContext2D;
+  const bcGrad = bcCtx.createRadialGradient(64, 64, 2, 64, 64, 62);
+  bcGrad.addColorStop(0.0, 'rgba(255, 248, 224, 1.0)');
+  bcGrad.addColorStop(0.18, 'rgba(255, 212, 132, 0.88)');
+  bcGrad.addColorStop(0.45, 'rgba(245, 152, 62, 0.34)');
+  bcGrad.addColorStop(0.75, 'rgba(210, 104, 34, 0.08)');
+  bcGrad.addColorStop(1.0, 'rgba(180, 80, 20, 0.0)');
+  bcCtx.fillStyle = bcGrad;
+  bcCtx.fillRect(0, 0, 128, 128);
+  bulbCoronaTex.update();
+  bulbCoronaTex.hasAlpha = true;
+
+  const bulbCoronaMat = new StandardMaterial('tungstenCoronaMat', scene);
+  bulbCoronaMat.emissiveTexture = bulbCoronaTex;
+  bulbCoronaMat.opacityTexture = bulbCoronaTex;
+  bulbCoronaMat.diffuseColor = Color3.Black();
+  bulbCoronaMat.specularColor = Color3.Black();
+  bulbCoronaMat.disableLighting = true;
+  bulbCoronaMat.disableDepthWrite = true;
+  bulbCoronaMat.alphaMode = Engine.ALPHA_ADD;
+  disposables.push(bulbCoronaTex, bulbCoronaMat);
+
+  // Inner warm-lit enamel liner for open-bottom lamp shades (replaces solid flat white cylinder cap)
+  const shadeInnerMat = new StandardMaterial('lampShadeInnerMat', scene);
+  shadeInnerMat.emissiveColor = new Color3(1.45, 0.96, 0.44);
+  shadeInnerMat.diffuseColor = Color3.Black();
+  shadeInnerMat.disableLighting = true;
+  shadeInnerMat.backFaceCulling = false;
+  disposables.push(shadeInnerMat);
+
+  if (!Effect.ShadersStore['tungstenConeVertexShader']) {
+    Effect.ShadersStore['tungstenConeVertexShader'] = `
+      precision highp float;
+      attribute vec3 position;
+      attribute vec3 normal;
+      attribute vec2 uv;
+      uniform mat4 worldView;
+      uniform mat4 worldViewProjection;
+      varying vec2 vUv;
+      varying vec3 vViewPos;
+      varying vec3 vViewNormal;
+      void main(void) {
+        vec4 vp = worldView * vec4(position, 1.0);
+        vUv = uv;
+        vViewPos = vp.xyz;
+        vViewNormal = normalize((worldView * vec4(normal, 0.0)).xyz);
+        gl_Position = worldViewProjection * vec4(position, 1.0);
+      }
+    `;
+    Effect.ShadersStore['tungstenConeFragmentShader'] = `
+      precision highp float;
+      uniform vec3 uColor;
+      uniform float uOpacity;
+      varying vec2 vUv;
+      varying vec3 vViewPos;
+      varying vec3 vViewNormal;
+      void main(void) {
+        vec3 viewDir = normalize(-vViewPos);
+        // Edge-softening Fresnel in view space so the cone never shows hard polygon outlines
+        float edgeSoft = pow(abs(dot(normalize(vViewNormal), viewDir)), 1.55);
+        // Bright directly beneath the shade rim (vUv.y near 1), tapering softly toward the floor (vUv.y near 0)
+        float topFade = 1.0 - smoothstep(0.88, 1.0, vUv.y);
+        float vertical = pow(clamp(vUv.y, 0.0, 1.0), 1.75) * topFade;
+        float alpha = vertical * edgeSoft * uOpacity;
+        if (alpha < 0.002) discard;
+        gl_FragColor = vec4(uColor * alpha, alpha);
+      }
+    `;
+  }
+
+  const createLampConeMat = (name: string, color: Color3, opacity: number): ShaderMaterial => {
+    const sm = new ShaderMaterial(
+      name,
+      scene,
+      { vertex: 'tungstenCone', fragment: 'tungstenCone' },
+      {
+        attributes: ['position', 'normal', 'uv'],
+        uniforms: ['worldView', 'worldViewProjection', 'uColor', 'uOpacity'],
+        needAlphaBlending: true,
+      }
+    );
+    sm.setColor3('uColor', color);
+    sm.setFloat('uOpacity', opacity);
+    sm.backFaceCulling = false;
+    sm.disableDepthWrite = true;
+    sm.alphaMode = Engine.ALPHA_ADD;
+    disposables.push(sm);
+    return sm;
+  };
+
+  const hangingConeMat = createLampConeMat('hangingLampConeMat', new Color3(1.0, 0.72, 0.34), 0.24);
+  const deskConeMat = createLampConeMat('deskLampConeMat', new Color3(1.0, 0.78, 0.42), 0.22);
+
+  // Structural trim helpers so crates & rugged equipment cases read as physical hardware, not plain blocks
+  const addWoodenCrateTrim = (
+    host: Mesh,
+    w: number,
+    h: number,
+    d: number,
+    onPart?: (m: Mesh) => void
+  ) => {
+    const t = 0.026;
+    const reg = (m: Mesh) => {
+      m.parent = host;
+      m.receiveShadows = true;
+      if (host.metadata) m.metadata = { ...host.metadata };
+      onPart?.(m);
+    };
+    // 4 vertical corner timber battens
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const post = MeshBuilder.CreateBox(`${host.name}_p_${sx}_${sz}`, { width: 0.055, height: h + 0.01, depth: 0.055 }, scene);
+        post.position.set(sx * (w / 2 - 0.018), 0, sz * (d / 2 - 0.018));
+        post.material = mats.woodBeam;
+        reg(post);
+      }
+    }
+    // Top & bottom perimeter framing rails + dark steel corner brackets
+    for (const sy of [-1, 1]) {
+      const y = sy * (h / 2 - 0.024);
+      for (const sz of [-1, 1]) {
+        const railX = MeshBuilder.CreateBox(`${host.name}_rx_${sy}_${sz}`, { width: w + 0.016, height: 0.048, depth: t }, scene);
+        railX.position.set(0, y, sz * (d / 2 + t * 0.2));
+        railX.material = mats.woodBeam;
+        reg(railX);
+      }
+      for (const sx of [-1, 1]) {
+        const railZ = MeshBuilder.CreateBox(`${host.name}_rz_${sy}_${sx}`, { width: t, height: 0.048, depth: d + 0.016 }, scene);
+        railZ.position.set(sx * (w / 2 + t * 0.2), y, 0);
+        railZ.material = mats.woodBeam;
+        reg(railZ);
+      }
+    }
+    // Slightly overhanging top crate lid with dark steel latches on front
+    const lid = MeshBuilder.CreateBox(`${host.name}_lid`, { width: w + 0.036, height: 0.026, depth: d + 0.036 }, scene);
+    lid.position.set(0, h / 2 + 0.008, 0);
+    lid.material = mats.woodBeam;
+    reg(lid);
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const corner = MeshBuilder.CreateBox(`${host.name}_brk_${sx}_${sz}`, { width: 0.068, height: 0.056, depth: 0.068 }, scene);
+        corner.position.set(sx * (w / 2 - 0.01), h / 2 - 0.01, sz * (d / 2 - 0.01));
+        corner.material = mats.darkSteel;
+        reg(corner);
+      }
+    }
+  };
+
+  const addRuggedCaseDetails = (
+    host: Mesh,
+    w: number,
+    h: number,
+    d: number,
+    frontFace: '+x' | '-x' | '+z' | '-z',
+    onPart?: (m: Mesh) => void
+  ) => {
+    const reg = (m: Mesh) => {
+      m.parent = host;
+      m.receiveShadows = true;
+      if (host.metadata) m.metadata = { ...host.metadata };
+      onPart?.(m);
+    };
+    // Recessed gasket lip + protruding molded upper lid rim
+    const lip = MeshBuilder.CreateBox(`${host.name}_lip`, { width: w + 0.016, height: 0.018, depth: d + 0.016 }, scene);
+    lip.position.set(0, h * 0.24, 0);
+    lip.material = mats.rubberBlack;
+    reg(lip);
+
+    const lidCap = MeshBuilder.CreateBox(`${host.name}_cap`, { width: w + 0.01, height: h * 0.2, depth: d + 0.01 }, scene);
+    lidCap.position.set(0, h * 0.41, 0);
+    lidCap.material = host.material;
+    reg(lidCap);
+
+    // 4 rubber corner shock bumpers
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const pad = MeshBuilder.CreateBox(`${host.name}_bumper_${sx}_${sz}`, { width: 0.04, height: h + 0.012, depth: 0.04 }, scene);
+        pad.position.set(sx * (w / 2 - 0.008), 0, sz * (d / 2 - 0.008));
+        pad.material = mats.rubberBlack;
+        reg(pad);
+      }
+    }
+
+    // 2 brushed-steel front toggle clasps + molded carry handle on the facing side
+    const alongX = frontFace === '+z' || frontFace === '-z';
+    const sign = frontFace === '+x' || frontFace === '+z' ? 1 : -1;
+    const faceDist = (alongX ? d : w) / 2 + 0.011;
+    const span = (alongX ? w : d) * 0.28;
+    for (const off of [-span, span]) {
+      const clasp = MeshBuilder.CreateBox(
+        `${host.name}_clasp_${off}`,
+        { width: alongX ? 0.028 : 0.016, height: 0.055, depth: alongX ? 0.016 : 0.028 },
+        scene
+      );
+      clasp.position.set(alongX ? off : sign * faceDist, h * 0.22, alongX ? sign * faceDist : off);
+      clasp.material = mats.brushedSteel;
+      reg(clasp);
+    }
+
+    const handleBar = MeshBuilder.CreateBox(
+      `${host.name}_handle`,
+      { width: alongX ? span * 1.15 : 0.026, height: 0.022, depth: alongX ? 0.026 : span * 1.15 },
+      scene
+    );
+    handleBar.position.set(alongX ? 0 : sign * (faceDist + 0.014), -0.01, alongX ? sign * (faceDist + 0.014) : 0);
+    handleBar.material = mats.rubberBlack;
+    reg(handleBar);
+  };
 
   const benchRoot = new TransformNode('workbenchRoot', scene);
   benchRoot.parent = root;
@@ -182,8 +403,17 @@ export function buildToolsAndProps(
 
   const pcFront = MeshBuilder.CreateBox('pcCaseFront', { width: 0.24, height: 0.48, depth: 0.025 }, scene);
   pcFront.position.set(0, 0.24, -0.22);
-  pcFront.material = mats.rubberBlack;
+  pcFront.material = mats.pcMeshGrille;
   addPcPart(pcFront, true);
+
+  for (const fx of [-0.09, 0.09]) {
+    for (const fz of [-0.18, 0.18]) {
+      const foot = MeshBuilder.CreateCylinder(`pcFoot_${fx}_${fz}`, { height: 0.016, diameter: 0.036, tessellation: 12 }, scene);
+      foot.position.set(fx, -0.004, fz);
+      foot.material = mats.rubberBlack;
+      addPcPart(foot, false);
+    }
+  }
 
   // 1D. Rugged Dev Laptop (Open on desk showing Lunga Resume)
   const laptopPivot = new TransformNode('devLaptopPivot', scene);
@@ -260,10 +490,11 @@ export function buildToolsAndProps(
     pwrLed.parent = piv;
   }
 
-  // --- MECHANICAL KEYBOARD, MOUSEPAD, GAMING MOUSE & SURVIVOR COFFEE MUG ---
-  const deskPad = MeshBuilder.CreateBox('deskMousepad', { width: 0.34, height: 0.006, depth: 0.78 }, scene);
+  // --- MECHANICAL KEYBOARD, STITCHED DESK MAT, GAMING MOUSE & ENAMEL CAMP COFFEE MUG ---
+  const deskPad = MeshBuilder.CreateBox('deskMousepad', { width: 0.78, height: 0.006, depth: 0.34 }, scene);
   deskPad.position.set(-0.22, 0.923, 0.28);
-  deskPad.material = mats.rubberBlack;
+  deskPad.rotation.y = Math.PI / 2;
+  deskPad.material = mats.deskMat;
   addBenchPart(deskPad, false);
 
   const mechKb = MeshBuilder.CreateBox('mechKeyboard', { width: 0.14, height: 0.024, depth: 0.38 }, scene);
@@ -308,16 +539,26 @@ export function buildToolsAndProps(
   laptopKeys.material = mats.rubberBlack;
   laptopKeys.parent = laptopPivot;
 
-  // Survivor IT Coffee Mug ("IT FUEL")
-  const coffeeMug = MeshBuilder.CreateCylinder('coffeeMug', { height: 0.1, diameter: 0.082 }, scene);
-  coffeeMug.position.set(-0.31, 0.97, 0.78);
-  coffeeMug.material = mats.redToolbox;
+  // Survivor Enamel Camp Mug ("IT FUEL") with rolled steel rim & dark coffee inside
+  const coffeeMug = MeshBuilder.CreateCylinder('coffeeMug', { height: 0.096, diameter: 0.082, tessellation: 20 }, scene);
+  coffeeMug.position.set(-0.31, 0.968, 0.78);
+  coffeeMug.material = mats.campMugEnamel;
   addBenchPart(coffeeMug, false);
 
-  const mugHandle = MeshBuilder.CreateTorus('mugHandle', { diameter: 0.056, thickness: 0.012, tessellation: 12 }, scene);
-  mugHandle.position.set(-0.31, 0.97, 0.822);
-  mugHandle.rotation.y = Math.PI / 2;
-  mugHandle.material = mats.redToolbox;
+  const mugRim = MeshBuilder.CreateTorus('coffeeMugRim', { diameter: 0.082, thickness: 0.008, tessellation: 20 }, scene);
+  mugRim.position.set(0, 0.047, 0);
+  mugRim.material = mats.brushedSteel;
+  mugRim.parent = coffeeMug;
+
+  const mugCoffee = MeshBuilder.CreateCylinder('coffeeMugLiquid', { height: 0.004, diameter: 0.072, tessellation: 18 }, scene);
+  mugCoffee.position.set(0, 0.036, 0);
+  mugCoffee.material = mats.rubberBlack;
+  mugCoffee.parent = coffeeMug;
+
+  const mugHandle = MeshBuilder.CreateTorus('mugHandle', { diameter: 0.056, thickness: 0.011, tessellation: 14 }, scene);
+  mugHandle.position.set(-0.31, 0.968, 0.822);
+  mugHandle.rotation.z = Math.PI / 2;
+  mugHandle.material = mats.campMugEnamel;
   addBenchPart(mugHandle, false);
 
   // --- OPEN PC TOWER INTERNAL HARDWARE DETAILS ---
@@ -448,10 +689,11 @@ export function buildToolsAndProps(
   // --- ESD ANTI-STATIC REPAIR MAT & HARDWARE DIAGNOSTIC TOOLS ---
   const esdRepairMat = MeshBuilder.CreateBox(
     'esdRepairMat',
-    { width: 0.34, height: 0.007, depth: 0.62 },
+    { width: 0.62, height: 0.007, depth: 0.34 },
     scene
   );
   esdRepairMat.position.set(-0.24, 0.924, -0.88);
+  esdRepairMat.rotation.y = Math.PI / 2;
   esdRepairMat.material = mats.esdMat;
   addBenchPart(esdRepairMat, false);
 
@@ -473,17 +715,35 @@ export function buildToolsAndProps(
   meterFace.material = mats.multimeterFace;
   addBenchPart(meterFace, false);
 
-  // Soldering Iron Station & Glowing Tip
-  const solderBase = MeshBuilder.CreateBox('solderStationBase', { width: 0.12, height: 0.075, depth: 0.14 }, scene);
-  solderBase.position.set(-0.22, 0.962, -1.07);
+  // Soldering Iron Station (dark steel enclosure + angled 350°C digital faceplate + coiled cradle & sponge)
+  const solderBase = MeshBuilder.CreateBox('solderStationBase', { width: 0.125, height: 0.078, depth: 0.145 }, scene);
+  solderBase.position.set(-0.22, 0.963, -1.07);
   solderBase.rotation.y = -0.15;
-  solderBase.material = mats.cat6Blue;
+  solderBase.material = mats.darkSteel;
   addBenchPart(solderBase, false);
 
-  const solderLed = MeshBuilder.CreateSphere('solderStationLed', { diameter: 0.012 }, scene);
-  solderLed.position.set(-0.282, 0.98, -1.06);
+  const solderFace = MeshBuilder.CreatePlane('solderStationFacePlane', { width: 0.132, height: 0.068 }, scene);
+  solderFace.position.set(-0.064, 0.002, 0);
+  solderFace.rotation.y = Math.PI / 2;
+  solderFace.material = mats.solderStationFace;
+  solderFace.parent = solderBase;
+
+  const solderKnob = MeshBuilder.CreateCylinder('solderTempKnob', { height: 0.018, diameter: 0.024, tessellation: 14 }, scene);
+  solderKnob.position.set(-0.071, 0.0, 0.032);
+  solderKnob.rotation.z = Math.PI / 2;
+  solderKnob.material = mats.rubberBlack;
+  solderKnob.parent = solderBase;
+
+  const solderSponge = MeshBuilder.CreateBox('solderSponge', { width: 0.065, height: 0.012, depth: 0.065 }, scene);
+  solderSponge.position.set(-0.32, 0.933, -1.08);
+  solderSponge.rotation.y = -0.15;
+  solderSponge.material = mats.yellowHazard;
+  addBenchPart(solderSponge, false);
+
+  const solderLed = MeshBuilder.CreateSphere('solderStationLed', { diameter: 0.01 }, scene);
+  solderLed.position.set(-0.066, 0.022, -0.044);
   solderLed.material = mats.ledAmberEmissive;
-  solderLed.parent = benchRoot;
+  solderLed.parent = solderBase;
 
   const solderIronHandle = MeshBuilder.CreateCylinder('solderIronHandle', { height: 0.13, diameter: 0.022 }, scene);
   solderIronHandle.position.set(-0.18, 0.942, -0.94);
@@ -549,18 +809,45 @@ export function buildToolsAndProps(
 
   const lampShade = MeshBuilder.CreateCylinder(
     'deskLampShade',
-    { height: 0.16, diameterTop: 0.08, diameterBottom: 0.22 },
+    { height: 0.16, diameterTop: 0.08, diameterBottom: 0.22, tessellation: 22, cap: Mesh.NO_CAP },
     scene
   );
   lampShade.position.set(-0.04, 1.4, 0.96);
   lampShade.rotation.z = 0.45;
-  lampShade.material = mats.oliveMetal;
+  lampShade.material = mats.lampShadeEnamel;
   addBenchPart(lampShade, false);
 
-  const deskBulb = MeshBuilder.CreateSphere('deskLampBulb', { diameter: 0.07 }, scene);
-  deskBulb.position.set(-0.07, 1.36, 0.95);
+  const deskShadeInner = MeshBuilder.CreateCylinder(
+    'deskLampShadeInner',
+    { height: 0.152, diameterTop: 0.074, diameterBottom: 0.212, tessellation: 22, cap: Mesh.NO_CAP, sideOrientation: Mesh.BACKSIDE },
+    scene
+  );
+  deskShadeInner.material = shadeInnerMat;
+  deskShadeInner.parent = lampShade;
+
+  const deskBulb = MeshBuilder.CreateSphere('deskLampBulb', { diameter: 0.068, segments: 14 }, scene);
+  deskBulb.position.set(0, -0.045, 0);
   deskBulb.material = mats.lampBulbEmissive;
-  addBenchPart(deskBulb, false);
+  deskBulb.parent = lampShade;
+
+  const deskCorona = MeshBuilder.CreatePlane('deskLampCorona', { size: 0.28 }, scene);
+  deskCorona.position.set(0, -0.055, 0);
+  deskCorona.billboardMode = Mesh.BILLBOARDMODE_ALL;
+  deskCorona.material = bulbCoronaMat;
+  deskCorona.isPickable = false;
+  deskCorona.parent = lampShade;
+  crispScreens.push(deskCorona);
+
+  const deskLightCone = MeshBuilder.CreateCylinder(
+    'deskLampVolCone',
+    { height: 0.68, diameterTop: 0.2, diameterBottom: 0.78, tessellation: 24, cap: Mesh.NO_CAP },
+    scene
+  );
+  deskLightCone.position.set(0, -0.41, 0);
+  deskLightCone.material = deskConeMat;
+  deskLightCone.isPickable = false;
+  deskLightCone.parent = lampShade;
+  crispScreens.push(deskLightCone);
 
   const deskLampPosition = new Vector3(3.02 - 0.1, 1.34, 0.55 + 0.95);
 
@@ -579,28 +866,61 @@ export function buildToolsAndProps(
     }
   }
 
-  // Under-bench: Spare Tower PC Case, Red Hardware Parts Organizer, & Component Boxes
-  const spareTower = MeshBuilder.CreateBox('underSparePcTower', { width: 0.24, height: 0.46, depth: 0.48 }, scene);
-  spareTower.position.set(0.04, 0.515, -0.78);
+  // Under-bench: Perforated Spare Tower PC Case, Red Hardware Parts Organizer, & Retail GPU/Motherboard Boxes
+  const spareTower = MeshBuilder.CreateBox('underSparePcTower', { width: 0.24, height: 0.45, depth: 0.48 }, scene);
+  spareTower.position.set(0.04, 0.52, -0.78);
   spareTower.rotation.y = 0.08;
   spareTower.material = mats.darkSteel;
   addBenchPart(spareTower);
+
+  // Perforated honeycomb airflow side vent + front I/O panel & power LED on spare PC tower
+  const spareVent = MeshBuilder.CreatePlane('underSparePcVent', { width: 0.36, height: 0.34 }, scene);
+  spareVent.position.set(-0.123, -0.01, -0.02);
+  spareVent.rotation.y = Math.PI / 2;
+  spareVent.material = mats.pcMeshGrille;
+  spareVent.parent = spareTower;
+
+  const spareFrontMesh = MeshBuilder.CreatePlane('underSparePcFrontMesh', { width: 0.2, height: 0.36 }, scene);
+  spareFrontMesh.position.set(0, -0.02, -0.243);
+  spareFrontMesh.material = mats.pcMeshGrille;
+  spareFrontMesh.parent = spareTower;
+
+  const spareIoStrip = MeshBuilder.CreateBox('underSparePcIo', { width: 0.21, height: 0.042, depth: 0.016 }, scene);
+  spareIoStrip.position.set(0, 0.19, -0.241);
+  spareIoStrip.material = mats.rubberBlack;
+  spareIoStrip.parent = spareTower;
+
+  const sparePwrBtn = MeshBuilder.CreateCylinder('underSparePcPwr', { height: 0.012, diameter: 0.018, tessellation: 12 }, scene);
+  sparePwrBtn.position.set(-0.06, 0.19, -0.251);
+  sparePwrBtn.rotation.x = Math.PI / 2;
+  sparePwrBtn.material = mats.brushedSteel;
+  sparePwrBtn.parent = spareTower;
+
+  for (const fx of [-0.085, 0.085]) {
+    for (const fz of [-0.18, 0.18]) {
+      const f = MeshBuilder.CreateCylinder(`underSpareFoot_${fx}_${fz}`, { height: 0.02, diameter: 0.036, tessellation: 10 }, scene);
+      f.position.set(fx, -0.232, fz);
+      f.material = mats.rubberBlack;
+      f.parent = spareTower;
+    }
+  }
 
   const partsOrganizer = MeshBuilder.CreateBox('underPartsOrganizer', { width: 0.34, height: 0.26, depth: 0.44 }, scene);
   partsOrganizer.position.set(0.0, 0.415, -0.14);
   partsOrganizer.material = mats.redToolbox;
   addBenchPart(partsOrganizer);
+  addRuggedCaseDetails(partsOrganizer, 0.34, 0.26, 0.44, '-x');
 
   const gpuCartonBox = MeshBuilder.CreateBox('underGpuBox', { width: 0.36, height: 0.14, depth: 0.48 }, scene);
   gpuCartonBox.position.set(0.02, 0.355, 0.54);
   gpuCartonBox.rotation.y = -0.12;
-  gpuCartonBox.material = mats.woodCrate;
+  gpuCartonBox.material = mats.hardwareBoxGpu;
   addBenchPart(gpuCartonBox);
 
   const moboCartonBox = MeshBuilder.CreateBox('underMoboBox', { width: 0.34, height: 0.12, depth: 0.42 }, scene);
   moboCartonBox.position.set(0.04, 0.485, 0.56);
   moboCartonBox.rotation.y = 0.1;
-  moboCartonBox.material = mats.cat6Blue;
+  moboCartonBox.material = mats.hardwareBoxMobo;
   addBenchPart(moboCartonBox);
 
   // --- WALL-MOUNTED IT PEGBOARD WITH INTERACTIVE SCROLLABLE 10-PROJECT BOARD & PC PARTS ---
@@ -651,45 +971,112 @@ export function buildToolsAndProps(
     addBenchPart(gFan, false);
   }
 
-  // Coiled Blue & Yellow Cat6 LAN Ethernet Cables hanging cleanly on outer pegboard edges
-  const cat6CoilBlue = MeshBuilder.CreateTorus(
-    'pegCat6CoilBlue',
-    { diameter: 0.22, thickness: 0.028, tessellation: 18 },
-    scene
-  );
-  cat6CoilBlue.position.set(0.41, 1.74, 1.07);
-  cat6CoilBlue.rotation.z = Math.PI / 2;
-  cat6CoilBlue.material = mats.cat6Blue;
-  addBenchPart(cat6CoilBlue, false);
+  // Coiled Cat6 LAN & Yellow Power Cables hung from steel peg hooks with Velcro straps & dangling RJ45 tails
+  const addPegCableCoil = (
+    name: string,
+    y: number,
+    z: number,
+    diam: number,
+    thick: number,
+    mat: typeof mats.cat6Blue
+  ) => {
+    const hook = MeshBuilder.CreateCylinder(`${name}_hook`, { height: 0.075, diameter: 0.01, tessellation: 10 }, scene);
+    hook.position.set(0.42, y + diam * 0.47, z);
+    hook.rotation.z = Math.PI / 2;
+    hook.material = mats.brushedSteel;
+    addBenchPart(hook, false);
 
-  const cat6CoilYellow = MeshBuilder.CreateTorus(
-    'pegCat6CoilYellow',
-    { diameter: 0.18, thickness: 0.024, tessellation: 18 },
-    scene
-  );
-  cat6CoilYellow.position.set(0.41, 1.54, -0.88);
-  cat6CoilYellow.rotation.z = Math.PI / 2;
-  cat6CoilYellow.material = mats.yellowHazard;
-  addBenchPart(cat6CoilYellow, false);
+    for (const off of [-0.01, 0.01]) {
+      const loop = MeshBuilder.CreateTorus(
+        `${name}_loop_${off}`,
+        { diameter: diam, thickness: thick, tessellation: 22 },
+        scene
+      );
+      loop.position.set(0.41 + off, y, z);
+      loop.rotation.z = Math.PI / 2;
+      loop.material = mat;
+      addBenchPart(loop, false);
+    }
 
-  // Hanging Dev / Gaming Headset on Peg Hook (Top Right of Pegboard)
-  const headsetBand = MeshBuilder.CreateTorus(
+    const strap = MeshBuilder.CreateBox(`${name}_strap`, { width: 0.042, height: 0.026, depth: 0.048 }, scene);
+    strap.position.set(0.41, y + diam * 0.46, z);
+    strap.material = mats.rubberBlack;
+    addBenchPart(strap, false);
+
+    const tail = MeshBuilder.CreateTube(
+      `${name}_tail`,
+      {
+        path: [
+          new Vector3(0.405, y - diam * 0.42, z + 0.03),
+          new Vector3(0.398, y - diam * 0.68, z + 0.045),
+          new Vector3(0.402, y - diam * 0.92, z + 0.028),
+        ],
+        radius: thick * 0.45,
+        tessellation: 8,
+      },
+      scene
+    );
+    tail.material = mat;
+    addBenchPart(tail, false);
+
+    const plug = MeshBuilder.CreateBox(`${name}_rj45`, { width: 0.016, height: 0.028, depth: 0.018 }, scene);
+    plug.position.set(0.402, y - diam * 0.98, z + 0.028);
+    plug.material = mats.brushedSteel;
+    addBenchPart(plug, false);
+  };
+
+  addPegCableCoil('pegCat6CoilBlue', 1.78, 1.07, 0.21, 0.018, mats.cat6Blue);
+  addPegCableCoil('pegCat6CoilYellow', 1.54, -0.88, 0.17, 0.015, mats.yellowHazard);
+
+  // Hanging Dev / Gaming Headset on Peg Hook (arched C-headband, padded earcups & boom mic!)
+  const hsHook = MeshBuilder.CreateCylinder('pegHeadsetHook', { height: 0.09, diameter: 0.012, tessellation: 10 }, scene);
+  hsHook.position.set(0.41, 2.31, 1.08);
+  hsHook.rotation.z = Math.PI / 2;
+  hsHook.material = mats.brushedSteel;
+  addBenchPart(hsHook, false);
+
+  const archPts: Vector3[] = [];
+  for (let s = 0; s <= 12; s++) {
+    const a = -0.15 + (s / 12) * (Math.PI + 0.3);
+    archPts.push(new Vector3(0.39, 2.2 + Math.sin(a) * 0.105, 1.08 + Math.cos(a) * 0.095));
+  }
+  const headsetBand = MeshBuilder.CreateTube(
     'pegHeadsetBand',
-    { diameter: 0.19, thickness: 0.022, tessellation: 16 },
+    { path: archPts, radius: 0.014, tessellation: 12 },
     scene
   );
-  headsetBand.position.set(0.39, 2.22, 1.08);
-  headsetBand.rotation.z = Math.PI / 2;
   headsetBand.material = mats.rubberBlack;
   addBenchPart(headsetBand, false);
 
-  for (const ez of [1.0, 1.16]) {
-    const cup = MeshBuilder.CreateCylinder(`pegHeadsetCup_${ez}`, { height: 0.055, diameter: 0.095 }, scene);
-    cup.position.set(0.39, 2.15, ez);
+  for (const ez of [0.995, 1.165]) {
+    const cup = MeshBuilder.CreateCylinder(`pegHeadsetCup_${ez}`, { height: 0.044, diameter: 0.092, tessellation: 18 }, scene);
+    cup.position.set(0.39, 2.155, ez);
     cup.rotation.x = Math.PI / 2;
     cup.material = mats.darkSteel;
     addBenchPart(cup, false);
+
+    const cushion = MeshBuilder.CreateTorus(`pegHeadsetPad_${ez}`, { diameter: 0.082, thickness: 0.02, tessellation: 18 }, scene);
+    cushion.position.set(0.39, 2.155, ez + (ez < 1.08 ? 0.022 : -0.022));
+    cushion.rotation.x = Math.PI / 2;
+    cushion.material = mats.rubberBlack;
+    addBenchPart(cushion, false);
   }
+
+  const boomMic = MeshBuilder.CreateTube(
+    'pegHeadsetMic',
+    {
+      path: [
+        new Vector3(0.38, 2.14, 1.165),
+        new Vector3(0.34, 2.1, 1.14),
+        new Vector3(0.33, 2.09, 1.09),
+      ],
+      radius: 0.005,
+      tessellation: 8,
+    },
+    scene
+  );
+  boomMic.material = mats.darkSteel;
+  addBenchPart(boomMic, false);
 
   // Precision Screwdrivers tucked below Headset on Far Right Pegboard
   [0.99, 1.07, 1.15].forEach((sz, idx) => {
@@ -885,11 +1272,17 @@ export function buildToolsAndProps(
     });
   });
 
-  // 3E. Rackmount UPS Battery Backup (Bottom Shelf Left)
+  // 3E. Rackmount UPS Battery Backup (Bottom Shelf Left — with perforated intake vents + LCD)
   const upsChassis = MeshBuilder.CreateBox('rackUpsChassis', { width: 0.58, height: 0.34, depth: 0.54 }, scene);
   upsChassis.position.set(0, 0.36, -0.18);
   upsChassis.material = mats.rubberBlack;
   addRackPart(upsChassis);
+
+  const upsVent = MeshBuilder.CreatePlane('rackUpsVent', { width: 0.46, height: 0.1 }, scene);
+  upsVent.position.set(0.293, 0.26, -0.18);
+  upsVent.rotation.y = -Math.PI / 2;
+  upsVent.material = mats.pcMeshGrille;
+  addRackPart(upsVent, false);
 
   const upsLcd = MeshBuilder.CreatePlane('rackUpsLcd', { width: 0.28, height: 0.14 }, scene);
   upsLcd.position.set(0.295, 0.4, -0.18);
@@ -999,15 +1392,31 @@ export function buildToolsAndProps(
     cable.parent = rackRoot;
   });
 
-  // 4-Bay NAS Storage Unit + Dual-Antenna Wi-Fi AP on Shelf y = 0.62
+  // 4-Bay NAS Storage Unit (distinct drive sleds, eject latches & bezel) + Wi-Fi AP on Shelf y = 0.62
   const nasBox = MeshBuilder.CreateBox('rackNasBox', { width: 0.42, height: 0.28, depth: 0.36 }, scene);
   nasBox.position.set(0.06, 0.78, -0.22);
   nasBox.material = mats.darkSteel;
   addRackPart(nasBox);
 
+  const nasBezel = MeshBuilder.CreateBox('nasFrontBezel', { width: 0.018, height: 0.265, depth: 0.345 }, scene);
+  nasBezel.position.set(0.272, 0.78, -0.22);
+  nasBezel.material = mats.rubberBlack;
+  addRackPart(nasBezel, false);
+
   for (let bay = 0; bay < 4; bay++) {
+    const bz = -0.325 + bay * 0.068;
+    const sled = MeshBuilder.CreateBox(`nasDriveSled_${bay}`, { width: 0.016, height: 0.21, depth: 0.056 }, scene);
+    sled.position.set(0.281, 0.77, bz);
+    sled.material = mats.darkSteel;
+    addRackPart(sled, false);
+
+    const latch = MeshBuilder.CreateBox(`nasSledLatch_${bay}`, { width: 0.012, height: 0.022, depth: 0.044 }, scene);
+    latch.position.set(0.291, 0.7, bz);
+    latch.material = mats.brushedSteel;
+    addRackPart(latch, false);
+
     const bayLed = MeshBuilder.CreateSphere(`nasBayLed_${bay}`, { diameter: 0.013 }, scene);
-    bayLed.position.set(0.275, 0.86, -0.32 + bay * 0.068);
+    bayLed.position.set(0.292, 0.855, bz);
     bayLed.material = bay % 2 === 0 ? mats.ledCyanEmissive : mats.ledGreenEmissive;
     bayLed.parent = rackRoot;
     serverLeds.push(bayLed);
@@ -1020,24 +1429,51 @@ export function buildToolsAndProps(
   addRackPart(rackAp, false);
 
   for (const az of [0.14, 0.34]) {
-    const ant = MeshBuilder.CreateCylinder(`rackApAnt_${az}`, { height: 0.22, diameter: 0.012 }, scene);
+    const ant = MeshBuilder.CreateCylinder(`rackApAnt_${az}`, { height: 0.22, diameter: 0.012, tessellation: 10 }, scene);
     ant.position.set(0.0, 0.79, az);
     ant.rotation.z = 0.14;
     ant.material = mats.darkSteel;
     addRackPart(ant, false);
   }
 
-  // Red Fuel Jerrycan on bottom rack shelf beside UPS (generator survival link!)
-  const jerryRed = MeshBuilder.CreateBox('jerrycanRed', { width: 0.24, height: 0.42, depth: 0.32 }, scene);
-  jerryRed.position.set(0.02, 0.39, 0.28);
+  // NATO-Style Red Fuel Jerrycan on bottom rack shelf beside UPS (beveled shoulder + 3-bar welded handle + angled spout)
+  const jerryRed = MeshBuilder.CreateBox('jerrycanRed', { width: 0.21, height: 0.36, depth: 0.31 }, scene);
+  jerryRed.position.set(0.02, 0.36, 0.28);
   jerryRed.rotation.y = 0.08;
   jerryRed.material = mats.redToolbox;
   addRackPart(jerryRed);
 
-  const jerryCap = MeshBuilder.CreateCylinder('jerryCap', { height: 0.07, diameter: 0.055 }, scene);
-  jerryCap.position.set(0.02, 0.63, 0.34);
-  jerryCap.material = mats.darkSteel;
-  addRackPart(jerryCap, false);
+  const jerryShoulder = MeshBuilder.CreateBox('jerryShoulder', { width: 0.175, height: 0.045, depth: 0.265 }, scene);
+  jerryShoulder.position.set(0, 0.195, 0);
+  jerryShoulder.material = mats.redToolbox;
+  jerryShoulder.parent = jerryRed;
+
+  // 3-bar welded tubular top carry handle
+  for (const hx of [-0.055, 0, 0.055]) {
+    const grip = MeshBuilder.CreateCylinder(`jerryGrip_${hx}`, { height: 0.19, diameter: 0.018, tessellation: 10 }, scene);
+    grip.position.set(hx, 0.258, -0.02);
+    grip.rotation.x = Math.PI / 2;
+    grip.material = mats.redToolbox;
+    grip.parent = jerryRed;
+  }
+  for (const hz of [-0.11, 0.07]) {
+    const riser = MeshBuilder.CreateBox(`jerryRiser_${hz}`, { width: 0.13, height: 0.055, depth: 0.022 }, scene);
+    riser.position.set(0, 0.23, hz);
+    riser.material = mats.redToolbox;
+    riser.parent = jerryRed;
+  }
+
+  const jerryNeck = MeshBuilder.CreateCylinder('jerryNeck', { height: 0.065, diameter: 0.042, tessellation: 12 }, scene);
+  jerryNeck.position.set(0, 0.228, 0.105);
+  jerryNeck.rotation.x = 0.32;
+  jerryNeck.material = mats.redToolbox;
+  jerryNeck.parent = jerryRed;
+
+  const jerryCap = MeshBuilder.CreateCylinder('jerryCap', { height: 0.032, diameter: 0.054, tessellation: 14 }, scene);
+  jerryCap.position.set(0, 0.262, 0.118);
+  jerryCap.rotation.x = 0.32;
+  jerryCap.material = mats.brushedSteel;
+  jerryCap.parent = jerryRed;
 
   // --- LOW IT HARDWARE STORAGE BENCH UNDER 3D CERTIFICATE WALL (x = -3.22, z = +1.92) ---
   const hwBenchRoot = new TransformNode('hwStorageBenchRoot', scene);
@@ -1073,43 +1509,57 @@ export function buildToolsAndProps(
     addHwBenchPart(hdd, false);
   }
 
-  // Yellow Rugged IT Field Diagnostic Case
-  const fieldDiagCase = MeshBuilder.CreateBox('itFieldDiagCase', { width: 0.32, height: 0.16, depth: 0.44 }, scene);
-  fieldDiagCase.position.set(0.02, 0.71, -0.06);
+  // Yellow Rugged IT Field Diagnostic Pelican-Style Case (latches, lid rim, bumpers & handle)
+  const fieldDiagCase = MeshBuilder.CreateBox('itFieldDiagCase', { width: 0.32, height: 0.15, depth: 0.44 }, scene);
+  fieldDiagCase.position.set(0.02, 0.705, -0.06);
   fieldDiagCase.rotation.y = 0.06;
   fieldDiagCase.material = mats.yellowHazard;
   addHwBenchPart(fieldDiagCase);
+  addRuggedCaseDetails(fieldDiagCase, 0.32, 0.15, 0.44, '+x');
 
-  // Spool of Blue Cat6 LAN Cable
-  const cat6Spool = MeshBuilder.CreateTorus('benchCat6Spool', { diameter: 0.3, thickness: 0.065, tessellation: 18 }, scene);
-  cat6Spool.position.set(0.04, 0.665, 0.48);
-  cat6Spool.material = mats.cat6Blue;
-  addHwBenchPart(cat6Spool, false);
+  // Spool of Blue Cat6 LAN Cable (realistic stacked coil rings)
+  for (let coil = 0; coil < 2; coil++) {
+    const cat6Spool = MeshBuilder.CreateTorus(
+      `benchCat6Spool_${coil}`,
+      { diameter: 0.28 - coil * 0.03, thickness: 0.034, tessellation: 22 },
+      scene
+    );
+    cat6Spool.position.set(0.04, 0.648 + coil * 0.028, 0.48);
+    cat6Spool.material = mats.cat6Blue;
+    addHwBenchPart(cat6Spool, false);
+  }
 
-  // Kotak P3K Medkit tucked on lower shelf (survivor shelter grounding!)
-  const medkit = MeshBuilder.CreateBox('medkitBox', { width: 0.28, height: 0.22, depth: 0.36 }, scene);
-  medkit.position.set(0.04, 0.31, -0.32);
+  // Kotak P3K Medkit tucked on lower shelf (overhanging lid, metal clasps, arched carry handle & raised cross)
+  const medkit = MeshBuilder.CreateBox('medkitBox', { width: 0.27, height: 0.21, depth: 0.35 }, scene);
+  medkit.position.set(0.04, 0.305, -0.32);
   medkit.rotation.y = 0.1;
   medkit.material = mats.medkitWhite;
   addHwBenchPart(medkit);
+  addRuggedCaseDetails(medkit, 0.27, 0.21, 0.35, '+x');
 
-  const crossH = MeshBuilder.CreateBox('medkitCrossH', { width: 0.018, height: 0.038, depth: 0.12 }, scene);
-  crossH.position.set(0.185, 0.32, -0.31);
-  crossH.rotation.y = 0.1;
+  const medHandle = MeshBuilder.CreateTorus('medkitTopHandle', { diameter: 0.12, thickness: 0.016, tessellation: 14 }, scene);
+  medHandle.position.set(0, 0.115, 0);
+  medHandle.rotation.z = Math.PI / 2;
+  medHandle.scaling.x = 0.62;
+  medHandle.material = mats.brushedSteel;
+  medHandle.parent = medkit;
+
+  const crossH = MeshBuilder.CreateBox('medkitCrossH', { width: 0.012, height: 0.034, depth: 0.11 }, scene);
+  crossH.position.set(0.141, 0.0, 0);
   crossH.material = mats.medkitCross;
-  addHwBenchPart(crossH, false);
+  crossH.parent = medkit;
 
-  const crossV = MeshBuilder.CreateBox('medkitCrossV', { width: 0.018, height: 0.12, depth: 0.038 }, scene);
-  crossV.position.set(0.185, 0.32, -0.31);
-  crossV.rotation.y = 0.1;
+  const crossV = MeshBuilder.CreateBox('medkitCrossV', { width: 0.012, height: 0.11, depth: 0.034 }, scene);
+  crossV.position.set(0.141, 0.0, 0);
   crossV.material = mats.medkitCross;
-  addHwBenchPart(crossV, false);
+  crossV.parent = medkit;
 
-  // Spare Hardware Crate on lower shelf right
-  const hwCrate = MeshBuilder.CreateBox('hwSpareCrate', { width: 0.36, height: 0.26, depth: 0.48 }, scene);
-  hwCrate.position.set(0.02, 0.33, 0.34);
+  // Rugged Olive Spare Hardware Military Case on lower shelf right
+  const hwCrate = MeshBuilder.CreateBox('hwSpareCrate', { width: 0.35, height: 0.25, depth: 0.47 }, scene);
+  hwCrate.position.set(0.02, 0.325, 0.34);
   hwCrate.material = mats.oliveMetal;
   addHwBenchPart(hwCrate);
+  addRuggedCaseDetails(hwCrate, 0.35, 0.25, 0.47, '+x');
 
   // =========================================================================
   // 4. HAM RADIO & TACTICAL NETWORK UPLINK STATION (Front-Right x=+2.68, z=+2.38)
@@ -1132,10 +1582,11 @@ export function buildToolsAndProps(
   uplinkRouter.material = mats.rubberBlack;
   addRadioPart(uplinkRouter);
 
-  const radioCrateBottom = MeshBuilder.CreateBox('radioCrateBottom', { width: 1.12, height: 0.74, depth: 0.68 }, scene);
-  radioCrateBottom.position.set(0.04, 0.37, 0);
+  const radioCrateBottom = MeshBuilder.CreateBox('radioCrateBottom', { width: 1.12, height: 0.72, depth: 0.68 }, scene);
+  radioCrateBottom.position.set(0.04, 0.36, 0);
   radioCrateBottom.material = mats.woodCrate;
   addRadioPart(radioCrateBottom);
+  addWoodenCrateTrim(radioCrateBottom, 1.12, 0.72, 0.68);
 
   const radioFacePlate = MeshBuilder.CreatePlane('radioFacePlate', { width: 0.56, height: 0.27 }, scene);
   radioFacePlate.position.set(-0.14, 0.9, -0.165);
@@ -1197,67 +1648,216 @@ export function buildToolsAndProps(
     serverLeds.push(rLed);
   });
 
-  // 12V Car Battery + Compact DC-AC Inverter beside crates powering the Comms Station
+  // 12V Car Battery (with 6 cell filler caps & dual terminals) + Finned DC-AC Inverter beside crates
   const battery = MeshBuilder.CreateBox('carBattery', { width: 0.34, height: 0.24, depth: 0.22 }, scene);
   battery.position.set(-0.74, 0.12, -0.04);
   battery.rotation.y = 0.22;
   battery.material = mats.rubberBlack;
   addRadioPart(battery);
 
-  const batTermPos = MeshBuilder.CreateCylinder('batPos', { height: 0.04, diameter: 0.03 }, scene);
-  batTermPos.position.set(-0.83, 0.26, -0.02);
-  batTermPos.material = mats.redToolbox;
-  addRadioPart(batTermPos, false);
+  for (let cap = 0; cap < 6; cap++) {
+    const c = MeshBuilder.CreateCylinder(`batCellCap_${cap}`, { height: 0.016, diameter: 0.028, tessellation: 10 }, scene);
+    c.position.set(-0.11 + cap * 0.044, 0.126, 0.02);
+    c.material = mats.darkSteel;
+    c.parent = battery;
+  }
 
-  const inverterBox = MeshBuilder.CreateBox('powerInverterBox', { width: 0.22, height: 0.1, depth: 0.16 }, scene);
-  inverterBox.position.set(-0.72, 0.29, -0.02);
+  const batTermPos = MeshBuilder.CreateCylinder('batPos', { height: 0.042, diameter: 0.028, tessellation: 12 }, scene);
+  batTermPos.position.set(-0.11, 0.14, -0.065);
+  batTermPos.material = mats.redToolbox;
+  batTermPos.parent = battery;
+
+  const batTermNeg = MeshBuilder.CreateCylinder('batNeg', { height: 0.042, diameter: 0.028, tessellation: 12 }, scene);
+  batTermNeg.position.set(0.11, 0.14, -0.065);
+  batTermNeg.material = mats.brushedSteel;
+  batTermNeg.parent = battery;
+
+  const inverterBox = MeshBuilder.CreateBox('powerInverterBox', { width: 0.22, height: 0.095, depth: 0.16 }, scene);
+  inverterBox.position.set(-0.72, 0.295, -0.02);
   inverterBox.rotation.y = 0.22;
   inverterBox.material = mats.redToolbox;
   addRadioPart(inverterBox, false);
 
+  const inverterFront = MeshBuilder.CreateBox('powerInverterFront', { width: 0.205, height: 0.082, depth: 0.014 }, scene);
+  inverterFront.position.set(0, 0, -0.082);
+  inverterFront.material = mats.darkSteel;
+  inverterFront.parent = inverterBox;
+
   // =========================================================================
   // 5. AMBIENT SURVIVAL & BUNKER NETWORKING PROPS
   // =========================================================================
-  // Portable Fuel Generator (Rear-Left Corner x = -2.45, z = -2.45)
+  // Open-Frame Industrial Portable Fuel Generator (Rear-Left Corner x = -2.45, z = -2.45)
   const genRoot = new TransformNode('generatorRoot', scene);
   genRoot.parent = root;
   genRoot.position.set(-2.45, 0, -2.45);
   genRoot.rotation.y = 0.38;
 
-  const generatorBody = MeshBuilder.CreateBox('generatorBody', { width: 0.82, height: 0.58, depth: 0.56 }, scene);
-  generatorBody.position.set(0, 0.34, 0);
-  generatorBody.material = mats.yellowHazard;
+  // Welded tubular steel roll-cage frame (4 uprights + 4 top rails + 4 bottom skids)
+  const cageW = 0.84;
+  const cageH = 0.56;
+  const cageD = 0.56;
+  const cageY0 = 0.1;
+  for (const gx of [-cageW / 2, cageW / 2]) {
+    for (const gz of [-cageD / 2, cageD / 2]) {
+      const post = MeshBuilder.CreateCylinder(
+        `genCagePost_${gx}_${gz}`,
+        { height: cageH, diameter: 0.032, tessellation: 12 },
+        scene
+      );
+      post.position.set(gx, cageY0 + cageH / 2, gz);
+      post.material = mats.darkSteel;
+      post.parent = genRoot;
+      cast(post);
+    }
+  }
+  for (const gy of [cageY0, cageY0 + cageH]) {
+    for (const gz of [-cageD / 2, cageD / 2]) {
+      const railX = MeshBuilder.CreateCylinder(
+        `genCageRX_${gy}_${gz}`,
+        { height: cageW + 0.03, diameter: 0.032, tessellation: 12 },
+        scene
+      );
+      railX.position.set(0, gy, gz);
+      railX.rotation.z = Math.PI / 2;
+      railX.material = mats.darkSteel;
+      railX.parent = genRoot;
+    }
+    for (const gx of [-cageW / 2, cageW / 2]) {
+      const railZ = MeshBuilder.CreateCylinder(
+        `genCageRZ_${gy}_${gx}`,
+        { height: cageD + 0.03, diameter: 0.032, tessellation: 12 },
+        scene
+      );
+      railZ.position.set(gx, gy, 0);
+      railZ.rotation.x = Math.PI / 2;
+      railZ.material = mats.darkSteel;
+      railZ.parent = genRoot;
+    }
+  }
+
+  // Rear rubber transport wheels + brushed steel hubs, front anti-vibration feet
+  for (const wz of [-cageD / 2 - 0.04, cageD / 2 + 0.04]) {
+    const wheel = MeshBuilder.CreateCylinder(
+      `genWheel_${wz}`,
+      { height: 0.068, diameter: 0.22, tessellation: 20 },
+      scene
+    );
+    wheel.position.set(-cageW * 0.34, 0.11, wz);
+    wheel.rotation.x = Math.PI / 2;
+    wheel.material = mats.rubberBlack;
+    wheel.parent = genRoot;
+    cast(wheel);
+
+    const hub = MeshBuilder.CreateCylinder(
+      `genHub_${wz}`,
+      { height: 0.074, diameter: 0.1, tessellation: 16 },
+      scene
+    );
+    hub.position.set(-cageW * 0.34, 0.11, wz);
+    hub.rotation.x = Math.PI / 2;
+    hub.material = mats.brushedSteel;
+    hub.parent = genRoot;
+  }
+  for (const fz of [-cageD / 2 + 0.04, cageD / 2 - 0.04]) {
+    const foot = MeshBuilder.CreateCylinder(`genFoot_${fz}`, { height: 0.1, diameter: 0.065, tessellation: 12 }, scene);
+    foot.position.set(cageW * 0.36, 0.05, fz);
+    foot.material = mats.rubberBlack;
+    foot.parent = genRoot;
+  }
+
+  // Engine core (animated vibration target — all mechanical sub-parts vibrate with it inside the cage!)
+  const generatorBody = MeshBuilder.CreateBox('generatorBody', { width: 0.34, height: 0.26, depth: 0.32 }, scene);
+  generatorBody.position.set(-0.08, 0.27, 0.02);
+  generatorBody.material = mats.darkSteel;
   generatorBody.parent = genRoot;
   cast(generatorBody);
 
-  const genEngine = MeshBuilder.CreateCylinder('genEngine', { height: 0.42, diameter: 0.34 }, scene);
-  genEngine.position.set(-0.12, 0.34, 0);
-  genEngine.rotation.z = Math.PI / 2;
-  genEngine.material = mats.darkSteel;
-  genEngine.parent = genRoot;
-  cast(genEngine);
-
-  for (const gx of [-0.43, 0.43]) {
-    const bar = MeshBuilder.CreateCylinder(`genCageV_${gx}`, { height: 0.66, diameter: 0.032 }, scene);
-    bar.position.set(gx, 0.33, -0.3);
-    bar.material = mats.darkSteel;
-    bar.parent = genRoot;
+  // Stacked aluminum cylinder cooling fins
+  for (let fin = 0; fin < 5; fin++) {
+    const finPlate = MeshBuilder.CreateBox(`genFin_${fin}`, { width: 0.2, height: 0.016, depth: 0.22 }, scene);
+    finPlate.position.set(-0.06, 0.14 + fin * 0.028, 0.0);
+    finPlate.material = mats.brushedSteel;
+    finPlate.parent = generatorBody;
   }
-  const genTopBar = MeshBuilder.CreateCylinder('genCageTop', { height: 0.9, diameter: 0.032 }, scene);
-  genTopBar.position.set(0, 0.66, -0.3);
-  genTopBar.rotation.z = Math.PI / 2;
-  genTopBar.material = mats.darkSteel;
-  genTopBar.parent = genRoot;
 
-  // Heavy Oil Drum (Rear-Right Corner x = +2.65, z = -2.45)
-  const oilDrum = MeshBuilder.CreateCylinder('interiorOilDrum', { height: 0.92, diameter: 0.58 }, scene);
+  // Cylindrical copper-wound alternator drum + brushed steel end bell
+  const genAlternator = MeshBuilder.CreateCylinder('genAlternator', { height: 0.3, diameter: 0.24, tessellation: 20 }, scene);
+  genAlternator.position.set(0.24, -0.02, 0);
+  genAlternator.rotation.z = Math.PI / 2;
+  genAlternator.material = mats.brushedSteel;
+  genAlternator.parent = generatorBody;
+  cast(genAlternator);
+
+  // Perforated rusted exhaust muffler + bent tailpipe
+  const genMuffler = MeshBuilder.CreateCylinder('genMuffler', { height: 0.26, diameter: 0.14, tessellation: 16 }, scene);
+  genMuffler.position.set(-0.14, 0.1, -0.18);
+  genMuffler.rotation.z = Math.PI / 2;
+  genMuffler.material = mats.corrugatedRust;
+  genMuffler.parent = generatorBody;
+
+  // Black recoil pull-start shroud + starter cord T-grip
+  const genRecoil = MeshBuilder.CreateCylinder('genRecoil', { height: 0.06, diameter: 0.2, tessellation: 18 }, scene);
+  genRecoil.position.set(-0.1, -0.01, 0.18);
+  genRecoil.rotation.x = Math.PI / 2;
+  genRecoil.material = mats.rubberBlack;
+  genRecoil.parent = generatorBody;
+
+  const genGrip = MeshBuilder.CreateCylinder('genPullGrip', { height: 0.09, diameter: 0.022, tessellation: 10 }, scene);
+  genGrip.position.set(-0.1, 0.06, 0.23);
+  genGrip.rotation.z = Math.PI / 2;
+  genGrip.material = mats.redToolbox;
+  genGrip.parent = generatorBody;
+
+  // Sculpted overhead yellow hazard fuel tank + raised filler cap
+  const genFuelTank = MeshBuilder.CreateBox('genFuelTank', { width: 0.68, height: 0.135, depth: 0.44 }, scene);
+  genFuelTank.position.set(0.05, 0.3, -0.02);
+  genFuelTank.material = mats.yellowHazard;
+  genFuelTank.parent = generatorBody;
+  cast(genFuelTank);
+
+  const genFuelCap = MeshBuilder.CreateCylinder('genFuelCap', { height: 0.036, diameter: 0.078, tessellation: 16 }, scene);
+  genFuelCap.position.set(-0.14, 0.382, 0.04);
+  genFuelCap.material = mats.rubberBlack;
+  genFuelCap.parent = generatorBody;
+
+  // Front Control Panel (AC outlets, breaker toggle, analog voltmeter & running green LED)
+  const genPanel = MeshBuilder.CreateBox('genControlPanel', { width: 0.03, height: 0.28, depth: 0.44 }, scene);
+  genPanel.position.set(cageW / 2 - 0.01, 0.34, 0);
+  genPanel.material = mats.rubberBlack;
+  genPanel.parent = genRoot;
+
+  for (const sz of [-0.11, 0.02]) {
+    const socket = MeshBuilder.CreateCylinder(`genAcSocket_${sz}`, { height: 0.024, diameter: 0.068, tessellation: 14 }, scene);
+    socket.position.set(cageW / 2 + 0.008, 0.31, sz);
+    socket.rotation.z = Math.PI / 2;
+    socket.material = mats.darkSteel;
+    socket.parent = genRoot;
+  }
+  const genBreaker = MeshBuilder.CreateBox('genBreakerBtn', { width: 0.02, height: 0.045, depth: 0.036 }, scene);
+  genBreaker.position.set(cageW / 2 + 0.01, 0.41, 0.14);
+  genBreaker.material = mats.redToolbox;
+  genBreaker.parent = genRoot;
+
+  const genRunLed = MeshBuilder.CreateSphere('genRunLed', { diameter: 0.018 }, scene);
+  genRunLed.position.set(cageW / 2 + 0.012, 0.42, -0.15);
+  genRunLed.material = mats.ledGreenEmissive;
+  genRunLed.parent = genRoot;
+
+  // Heavy Oil Drum with rolled steel chime ribs (Rear-Right Corner x = +2.65, z = -2.45)
+  const oilDrum = MeshBuilder.CreateCylinder('interiorOilDrum', { height: 0.92, diameter: 0.58, tessellation: 24 }, scene);
   oilDrum.position.set(2.65, 0.46, -2.45);
   oilDrum.material = mats.corrugatedRust;
   oilDrum.parent = root;
   cast(oilDrum);
+  for (const ry of [-0.44, -0.16, 0.16, 0.44]) {
+    const rib = MeshBuilder.CreateTorus(`oilDrumRib_${ry}`, { diameter: 0.59, thickness: 0.022, tessellation: 24 }, scene);
+    rib.position.set(0, ry, 0);
+    rib.material = mats.darkSteel;
+    rib.parent = oilDrum;
+  }
 
   // Leaning Shovel near back door
-  const shovelShaft = MeshBuilder.CreateCylinder('shovelShaft', { height: 1.35, diameter: 0.036 }, scene);
+  const shovelShaft = MeshBuilder.CreateCylinder('shovelShaft', { height: 1.35, diameter: 0.036, tessellation: 12 }, scene);
   shovelShaft.position.set(1.22, 0.65, -2.92);
   shovelShaft.rotation.x = -0.18;
   shovelShaft.rotation.z = 0.08;
@@ -1272,53 +1872,55 @@ export function buildToolsAndProps(
   shovelBlade.parent = root;
   cast(shovelBlade);
 
-  // Wooden crates beneath Front Window Left edge
-  const frontCrateL = MeshBuilder.CreateBox('frontCrateL', { width: 0.68, height: 0.52, depth: 0.58 }, scene);
-  frontCrateL.position.set(-2.35, 0.26, 2.65);
+  // Framed wooden shipping crate + rugged olive military footlocker beneath Front Window Left edge
+  const frontCrateL = MeshBuilder.CreateBox('frontCrateL', { width: 0.68, height: 0.5, depth: 0.58 }, scene);
+  frontCrateL.position.set(-2.35, 0.25, 2.65);
   frontCrateL.rotation.y = 0.16;
   frontCrateL.material = mats.woodCrate;
   frontCrateL.parent = root;
   cast(frontCrateL);
+  addWoodenCrateTrim(frontCrateL, 0.68, 0.5, 0.58);
 
-  const frontCrateS = MeshBuilder.CreateBox('frontCrateSmall', { width: 0.44, height: 0.36, depth: 0.42 }, scene);
-  frontCrateS.position.set(-1.62, 0.18, 2.74);
+  const frontCrateS = MeshBuilder.CreateBox('frontCrateSmall', { width: 0.44, height: 0.34, depth: 0.42 }, scene);
+  frontCrateS.position.set(-1.62, 0.17, 2.74);
   frontCrateS.rotation.y = -0.22;
   frontCrateS.material = mats.oliveMetal;
   frontCrateS.parent = root;
   cast(frontCrateS);
+  addRuggedCaseDetails(frontCrateS, 0.44, 0.34, 0.42, '-z');
 
-  // Black Generator Power Cable snaking to Server Rack & Workbench
+  // Black Generator Power Cable lying flush against wooden floorboards (pinned with gaffer tape strips)
   const powerCable = MeshBuilder.CreateTube(
     'floorPowerCable',
     {
       path: [
-        new Vector3(-2.1, 0.02, -2.1),
-        new Vector3(-1.3, 0.02, -1.45),
-        new Vector3(0.35, 0.02, -1.05),
-        new Vector3(1.85, 0.02, -0.5),
-        new Vector3(2.65, 0.02, 0.15),
+        new Vector3(-2.05, 0.011, -2.18),
+        new Vector3(-1.35, 0.011, -1.78),
+        new Vector3(-0.1, 0.011, -1.42),
+        new Vector3(1.55, 0.011, -0.85),
+        new Vector3(2.65, 0.011, 0.12),
       ],
-      radius: 0.018,
-      tessellation: 8,
+      radius: 0.011,
+      tessellation: 10,
     },
     scene
   );
   powerCable.material = mats.rubberBlack;
   powerCable.parent = root;
 
-  // Blue Cat6 Ethernet Trunk Cable linking Left Server Rack -> Right Dev Workstation -> Uplink Router!
+  // Slim Cat6 Ethernet Trunk Cable taped flush to the floor from Server Rack -> Dev Workstation -> Uplink Router
   const lanTrunkCable = MeshBuilder.CreateTube(
     'floorCat6Trunk',
     {
       path: [
-        new Vector3(-2.82, 0.018, 0.35),
-        new Vector3(-1.55, 0.018, 0.55),
-        new Vector3(0.1, 0.018, 0.62),
-        new Vector3(1.6, 0.018, 0.58),
-        new Vector3(2.62, 0.018, 0.52),
+        new Vector3(-2.82, 0.008, 0.32),
+        new Vector3(-1.65, 0.008, 0.42),
+        new Vector3(-0.15, 0.008, 0.52),
+        new Vector3(1.45, 0.008, 0.54),
+        new Vector3(2.62, 0.008, 0.5),
       ],
-      radius: 0.013,
-      tessellation: 8,
+      radius: 0.0075,
+      tessellation: 10,
     },
     scene
   );
@@ -1329,17 +1931,33 @@ export function buildToolsAndProps(
     'floorCat6UplinkBranch',
     {
       path: [
-        new Vector3(1.6, 0.018, 0.58),
-        new Vector3(2.02, 0.018, 1.38),
-        new Vector3(2.38, 0.018, 2.02),
+        new Vector3(1.45, 0.008, 0.54),
+        new Vector3(1.98, 0.008, 1.32),
+        new Vector3(2.38, 0.008, 2.02),
       ],
-      radius: 0.011,
-      tessellation: 8,
+      radius: 0.007,
+      tessellation: 10,
     },
     scene
   );
   lanUplinkBranch.material = mats.cat6Blue;
   lanUplinkBranch.parent = root;
+
+  // Matte black gaffer-tape floor strips securing the Cat6 & generator cables cleanly against the planks
+  const tapeStrips: Array<[number, number, number]> = [
+    [-1.4, 0.44, 0.08],
+    [0.2, 0.52, -0.05],
+    [1.82, 1.05, 0.85],
+    [-0.55, -1.55, -0.28],
+  ];
+  tapeStrips.forEach(([tx, tz, rotY], idx) => {
+    const tape = MeshBuilder.CreateBox(`floorCableTape_${idx}`, { width: 0.065, height: 0.005, depth: 0.22 }, scene);
+    tape.position.set(tx, 0.011, tz);
+    tape.rotation.y = rotY;
+    tape.material = mats.rubberBlack;
+    tape.receiveShadows = true;
+    tape.parent = root;
+  });
 
   // =========================================================================
   // 6. SWAYING HANGING CAGED TUNGSTEN BULB (Ceiling Center x=0, z=+0.35)
@@ -1348,38 +1966,135 @@ export function buildToolsAndProps(
   hangingLampPivot.parent = root;
   hangingLampPivot.position.set(0, 3.16, 0.35);
 
-  const lampCord = MeshBuilder.CreateCylinder('hangingLampCord', { height: 0.72, diameter: 0.016 }, scene);
-  lampCord.position.set(0, -0.36, 0);
+  const lampCord = MeshBuilder.CreateCylinder('hangingLampCord', { height: 0.66, diameter: 0.016, tessellation: 12 }, scene);
+  lampCord.position.set(0, -0.33, 0);
   lampCord.material = mats.rubberBlack;
   lampCord.parent = hangingLampPivot;
 
+  // Brass E27 lamp socket collar above open hollow enamel reflector hood
+  const lampSocket = MeshBuilder.CreateCylinder('hangingLampSocket', { height: 0.07, diameter: 0.058, tessellation: 16 }, scene);
+  lampSocket.position.set(0, -0.68, 0);
+  lampSocket.material = mats.copperAccent;
+  lampSocket.parent = hangingLampPivot;
+
   const lampHood = MeshBuilder.CreateCylinder(
     'hangingLampHood',
-    { height: 0.14, diameterTop: 0.09, diameterBottom: 0.36 },
+    { height: 0.145, diameterTop: 0.088, diameterBottom: 0.38, tessellation: 28, cap: Mesh.NO_CAP },
     scene
   );
-  lampHood.position.set(0, -0.74, 0);
+  lampHood.position.set(0, -0.75, 0);
   lampHood.material = mats.darkSteel;
   lampHood.parent = hangingLampPivot;
 
-  const lampBulb = MeshBuilder.CreateSphere('hangingLampBulb', { diameter: 0.11 }, scene);
-  lampBulb.position.set(0, -0.82, 0);
+  // Warm illuminated inner enamel reflector lining (avoids harsh solid flat white cylinder bottom cap)
+  const lampHoodInner = MeshBuilder.CreateCylinder(
+    'hangingLampHoodInner',
+    { height: 0.138, diameterTop: 0.082, diameterBottom: 0.368, tessellation: 28, cap: Mesh.NO_CAP, sideOrientation: Mesh.BACKSIDE },
+    scene
+  );
+  lampHoodInner.position.set(0, -0.752, 0);
+  lampHoodInner.material = shadeInnerMat;
+  lampHoodInner.parent = hangingLampPivot;
+
+  const hoodRim = MeshBuilder.CreateTorus('hangingLampHoodRim', { diameter: 0.376, thickness: 0.012, tessellation: 28 }, scene);
+  hoodRim.position.set(0, -0.82, 0);
+  hoodRim.material = mats.darkSteel;
+  hoodRim.parent = hangingLampPivot;
+
+  // Elongated Edison glass bulb + glowing HDR tungsten filament core
+  const lampBulb = MeshBuilder.CreateSphere('hangingLampBulb', { diameterX: 0.092, diameterY: 0.125, diameterZ: 0.092, segments: 18 }, scene);
+  lampBulb.position.set(0, -0.815, 0);
   lampBulb.material = mats.lampBulbEmissive;
   lampBulb.parent = hangingLampPivot;
 
-  const cageRing = MeshBuilder.CreateTorus('lampCageRing', { diameter: 0.17, thickness: 0.01, tessellation: 16 }, scene);
-  cageRing.position.set(0, -0.84, 0);
+  // Soft additive warm incandescent corona halo right around the bulb (radiates clearly in High & Low modes!)
+  const lampCorona = MeshBuilder.CreatePlane('hangingLampCorona', { size: 0.62 }, scene);
+  lampCorona.position.set(0, -0.82, 0);
+  lampCorona.billboardMode = Mesh.BILLBOARDMODE_ALL;
+  lampCorona.material = bulbCoronaMat;
+  lampCorona.isPickable = false;
+  lampCorona.parent = hangingLampPivot;
+  crispScreens.push(lampCorona);
+
+  // Protective industrial wire guard cage (horizontal ring + 4 arched ribs)
+  const cageRing = MeshBuilder.CreateTorus('lampCageRing', { diameter: 0.175, thickness: 0.008, tessellation: 20 }, scene);
+  cageRing.position.set(0, -0.835, 0);
   cageRing.material = mats.darkSteel;
   cageRing.parent = hangingLampPivot;
 
-  // Freeze all static cabin props (leave swaying lamp, vibrating generator, spinning fan & hoverable notes dynamic)
+  for (let r = 0; r < 4; r++) {
+    const a = (r / 4) * Math.PI;
+    const ribPts: Vector3[] = [];
+    for (let s = 0; s <= 10; s++) {
+      const th = (s / 10) * Math.PI;
+      const rad = 0.088;
+      const rx = Math.cos(a) * Math.cos(th) * rad;
+      const rz = Math.sin(a) * Math.cos(th) * rad;
+      const ry = -0.78 - Math.sin(th) * 0.125;
+      ribPts.push(new Vector3(rx, ry, rz));
+    }
+    const rib = MeshBuilder.CreateTube(`lampCageRib_${r}`, { path: ribPts, radius: 0.004, tessellation: 6 }, scene);
+    rib.material = mats.darkSteel;
+    rib.parent = hangingLampPivot;
+  }
+
+  // Soft volumetric dusty tungsten light cone pouring downward & swaying in sync with the hanging lamp!
+  const hangingLightCone = MeshBuilder.CreateCylinder(
+    'hangingLampVolCone',
+    { height: 2.15, diameterTop: 0.36, diameterBottom: 2.55, tessellation: 32, cap: Mesh.NO_CAP },
+    scene
+  );
+  hangingLightCone.position.set(0, -1.89, 0);
+  hangingLightCone.material = hangingConeMat;
+  hangingLightCone.isPickable = false;
+  hangingLightCone.parent = hangingLampPivot;
+  crispScreens.push(hangingLightCone);
+
+  // Soft ambient contact shadows grounding heavy floor props (desk, server rack, bench, generator, crates)
+  const contactTex = new DynamicTexture('indoorContactShadowTex', 64, scene, false);
+  const csCtx = contactTex.getContext() as CanvasRenderingContext2D;
+  const csGrad = csCtx.createRadialGradient(32, 32, 4, 32, 32, 30);
+  csGrad.addColorStop(0, 'rgba(6, 5, 4, 0.72)');
+  csGrad.addColorStop(0.55, 'rgba(6, 5, 4, 0.34)');
+  csGrad.addColorStop(1, 'rgba(6, 5, 4, 0)');
+  csCtx.fillStyle = csGrad;
+  csCtx.fillRect(0, 0, 64, 64);
+  contactTex.update();
+  contactTex.hasAlpha = true;
+
+  const contactMat = new StandardMaterial('indoorContactShadowMat', scene);
+  contactMat.diffuseTexture = contactTex;
+  contactMat.opacityTexture = contactTex;
+  contactMat.disableLighting = true;
+  contactMat.specularColor = Color3.Black();
+  disposables.push(contactTex, contactMat);
+
+  const contactSpots: Array<[string, number, number, number, number]> = [
+    ['csWorkbench', 2.95, 0.55, 1.45, 2.75],
+    ['csServerRack', -3.14, 0.08, 1.05, 1.35],
+    ['csStorageBench', -3.18, 1.92, 0.92, 1.78],
+    ['csRadioDesk', 2.68, 2.32, 1.25, 1.15],
+    ['csGenerator', -2.45, -2.45, 1.18, 0.95],
+    ['csFrontCrates', -2.02, 2.68, 1.45, 0.92],
+  ];
+  contactSpots.forEach(([name, cx, cz, w, d]) => {
+    const disc = MeshBuilder.CreateGround(name, { width: w, height: d, subdivisions: 1 }, scene);
+    disc.position.set(cx, 0.005, cz);
+    disc.material = contactMat;
+    disc.isPickable = false;
+    disc.parent = root;
+  });
+
+  // Merge non-interactive static decorative props by material (reduces indoor draw calls by ~90+)
+  // and exclude non-emissive meshes from GlowLayer so GlowLayer only blurs actual LEDs & tungsten bulbs!
   const dynamicRoots = new Set<TransformNode>([
     hangingLampPivot,
     pcFanRotor,
+    generatorBody,
     ...skillNotes.map((sn) => sn.pivot),
   ]);
   const isDynamicMesh = (m: Mesh): boolean => {
-    if (m === generatorBody) return true;
+    if (m === generatorBody || m.billboardMode !== Mesh.BILLBOARDMODE_NONE) return true;
     let p = m.parent;
     while (p) {
       if (dynamicRoots.has(p as TransformNode)) return true;
@@ -1387,10 +2102,89 @@ export function buildToolsAndProps(
     }
     return false;
   };
-  root.getChildMeshes(false).forEach((m) => {
-    if (m instanceof Mesh && !isDynamicMesh(m)) {
+  const hotspotSet = new Set<Mesh>([
+    ...workbenchMeshes,
+    ...corkboardMeshes,
+    ...toolrackMeshes,
+    ...radioMeshes,
+  ]);
+  const keepGlowingRe = /(Bulb|Led|Glow|RamBar|ShadeInner|HoodInner)/i;
+  const decorBuckets = new Map<string, Mesh[]>();
+
+  root.computeWorldMatrix(true);
+  root.getChildTransformNodes(false).forEach((tn) => tn.computeWorldMatrix(true));
+  const allProps = root.getChildMeshes(false).slice();
+  allProps.forEach((m) => m.computeWorldMatrix(true));
+  for (const m of allProps) {
+    if (!(m instanceof Mesh) || m.getTotalVertices() === 0) continue;
+    const isDyn = isDynamicMesh(m);
+    const isInteractive = hotspotSet.has(m) || Boolean(m.metadata?.stationId);
+    const isGlowMesh = keepGlowingRe.test(m.name);
+
+    if (!isGlowMesh) {
+      glowLayer?.addExcludedMesh(m);
+    }
+
+    if (
+      !isDyn &&
+      !isInteractive &&
+      !isGlowMesh &&
+      !m.name.startsWith('cs') &&
+      m.material &&
+      !(m.material instanceof ShaderMaterial) &&
+      m.isVerticesDataPresent(VertexBuffer.PositionKind) &&
+      m.isVerticesDataPresent(VertexBuffer.NormalKind) &&
+      m.isVerticesDataPresent(VertexBuffer.UVKind) &&
+      !shadowGen?.getShadowMap()?.renderList?.includes(m)
+    ) {
+      const key = String(m.material.uniqueId);
+      let bucket = decorBuckets.get(key);
+      if (!bucket) {
+        bucket = [];
+        decorBuckets.set(key, bucket);
+      }
+      m.computeWorldMatrix(true);
+      bucket.push(m);
+      continue;
+    }
+
+    if (!isDyn) {
       m.computeWorldMatrix(true);
       m.freezeWorldMatrix();
+      m.doNotSyncBoundingInfo = true;
+    }
+  }
+
+  // Reparent merge candidates & any child nodes directly under root before merging so disposing
+  // a merged parent never wipes out child meshes queued in another material bucket.
+  decorBuckets.forEach((meshes) => {
+    for (const m of meshes) {
+      for (const child of m.getChildren().slice()) {
+        if (child instanceof TransformNode) child.setParent(root);
+      }
+      m.setParent(root);
+    }
+  });
+
+  let propBatch = 0;
+  decorBuckets.forEach((meshes) => {
+    const valid = meshes.filter((m) => !m.isDisposed() && m.isVerticesDataPresent(VertexBuffer.PositionKind));
+    if (valid.length > 1) {
+      const merged = Mesh.MergeMeshes(valid, true, true, undefined, false, false);
+      if (merged) {
+        merged.name = `indoorDecorBatch_${propBatch++}`;
+        merged.parent = root;
+        merged.receiveShadows = true;
+        merged.isPickable = false;
+        merged.computeWorldMatrix(true);
+        merged.freezeWorldMatrix();
+        merged.doNotSyncBoundingInfo = true;
+        glowLayer?.addExcludedMesh(merged);
+      }
+    } else if (valid.length === 1) {
+      valid[0].computeWorldMatrix(true);
+      valid[0].freezeWorldMatrix();
+      valid[0].doNotSyncBoundingInfo = true;
     }
   });
 

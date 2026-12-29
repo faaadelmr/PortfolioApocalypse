@@ -1,8 +1,11 @@
 import {
+  Color3,
+  DynamicTexture,
   Mesh,
   MeshBuilder,
   Scene,
   ShadowGenerator,
+  StandardMaterial,
   TransformNode,
   Vector3,
   VertexBuffer,
@@ -311,12 +314,13 @@ export function buildShack(
     centerZ: number,
     winSpan: number
   ) => {
-    const rodX = wallX + inwardDir * 0.16;
+    // Positioned cleanly inward so folded hems clear both barricade planks and window sill
+    const rodX = wallX + inwardDir * 0.215;
     const rodY = 2.38;
 
     const rod = MeshBuilder.CreateCylinder(
       `${prefix}_rod`,
-      { height: winSpan + 0.34, diameter: 0.026, tessellation: 8 },
+      { height: winSpan + 0.34, diameter: 0.024, tessellation: 14 },
       scene
     );
     rod.position.set(rodX, rodY, centerZ);
@@ -324,9 +328,21 @@ export function buildShack(
     rod.material = mats.darkSteel;
     rod.parent = root;
 
+    // Steel wall mounting brackets supporting the curtain rod ends
+    for (const bz of [-winSpan * 0.54, winSpan * 0.54]) {
+      const bracket = MeshBuilder.CreateBox(
+        `${prefix}_rodBracket_${bz}`,
+        { width: 0.16, height: 0.032, depth: 0.026 },
+        scene
+      );
+      bracket.position.set(wallX + inwardDir * 0.14, rodY, centerZ + bz);
+      bracket.material = mats.darkSteel;
+      bracket.parent = root;
+    }
+
     // Two parted draped panels leaving an eerie gap in the middle to glimpse zombies outside
     const panelW = winSpan * 0.44;
-    const panelH = 1.44;
+    const panelH = 1.42;
 
     ([-1, 1] as const).forEach((half, hIdx) => {
       const pivot = new TransformNode(`${prefix}_curtPivot_${hIdx}`, scene);
@@ -335,7 +351,7 @@ export function buildShack(
 
       const panel = MeshBuilder.CreateGround(
         `${prefix}_curt_${hIdx}`,
-        { width: panelW, height: panelH, subdivisionsX: 10, subdivisionsY: 6, updatable: true },
+        { width: panelW, height: panelH, subdivisionsX: 12, subdivisionsY: 8, updatable: true },
         scene
       );
       // Orient ground plane vertically along Z (width) and -Y (height) with organic cloth folds along X
@@ -347,11 +363,11 @@ export function buildShack(
           const origZ = pos[i + 2]; // along height (-panelH/2 .. +panelH/2)
           const dropT = (panelH / 2 - origZ) / panelH; // 0 at top rod, 1 at bottom hem
           const foldWave =
-            Math.sin((origX / panelW) * Math.PI * 5.0 + hIdx * 1.3) * 0.038 * (0.4 + dropT * 0.8);
+            Math.sin((origX / panelW) * Math.PI * 5.0 + hIdx * 1.3) * 0.028 * (0.4 + dropT * 0.75);
           // Slight natural pull toward outer edge near top, looser drape toward bottom
           const zPinch = origX * (0.86 + dropT * 0.22);
 
-          pos[i] = foldWave * inwardDir + dropT * 0.03 * inwardDir;
+          pos[i] = foldWave * inwardDir + (0.015 + dropT * 0.032) * inwardDir;
           pos[i + 1] = -dropT * panelH;
           pos[i + 2] = zPinch;
         }
@@ -558,6 +574,39 @@ export function buildShack(
   const ridgeBeam = createBox('ridgeBeam', 0.18, 0.18, D - 0.1, new Vector3(0, H - 0.1, 0), root, scene);
   ridgeBeam.material = mats.woodBeam;
 
+  // Baked-style indoor room-perimeter wall/floor Ambient Occlusion grime strips (grounds all 4 walls!)
+  const aoStripTex = new DynamicTexture('shackCornerAoTex', { width: 16, height: 64 }, scene, false);
+  const aoCtx = aoStripTex.getContext() as CanvasRenderingContext2D;
+  const aoGrad = aoCtx.createLinearGradient(0, 0, 0, 64);
+  aoGrad.addColorStop(0.0, 'rgba(6, 5, 4, 0.72)');
+  aoGrad.addColorStop(0.45, 'rgba(6, 5, 4, 0.28)');
+  aoGrad.addColorStop(1.0, 'rgba(6, 5, 4, 0.0)');
+  aoCtx.fillStyle = aoGrad;
+  aoCtx.fillRect(0, 0, 16, 64);
+  aoStripTex.update();
+  aoStripTex.hasAlpha = true;
+
+  const aoStripMat = new StandardMaterial('shackCornerAoMat', scene);
+  aoStripMat.diffuseTexture = aoStripTex;
+  aoStripMat.opacityTexture = aoStripTex;
+  aoStripMat.disableLighting = true;
+  aoStripMat.specularColor = Color3.Black();
+
+  const floorAoSpecs: Array<[string, number, number, number, number, number]> = [
+    ['floorAoFront', W - 0.16, 0.56, 0, halfD - 0.36, 0],
+    ['floorAoBack', W - 0.16, 0.56, 0, -halfD + 0.36, Math.PI],
+    ['floorAoLeft', D - 0.16, 0.56, -halfW + 0.36, 0, -Math.PI / 2],
+    ['floorAoRight', D - 0.16, 0.56, halfW - 0.36, 0, Math.PI / 2],
+  ];
+  floorAoSpecs.forEach(([name, sw, sd, sx, sz, rotY]) => {
+    const strip = MeshBuilder.CreateGround(name, { width: sw, height: sd, subdivisions: 1 }, scene);
+    strip.position.set(sx, 0.006, sz);
+    strip.rotation.y = rotY;
+    strip.material = aoStripMat;
+    strip.isPickable = false;
+    strip.parent = root;
+  });
+
   let curtainTime = 0;
 
   const update = (dt: number) => {
@@ -566,12 +615,12 @@ export function buildShack(
       const c = curtainPivots[i];
       c.node.rotation.z =
         c.baseRotZ +
-        Math.sin(curtainTime * 1.15 + c.phase) * 0.035 * c.side +
-        Math.sin(curtainTime * 2.4 + c.phase * 1.7) * 0.014 * c.side;
+        Math.sin(curtainTime * 1.15 + c.phase) * 0.02 * c.side +
+        Math.sin(curtainTime * 2.4 + c.phase * 1.7) * 0.008 * c.side;
     }
   };
 
-  // Freeze all static shack structural meshes (side curtains stay dynamic)
+  // Freeze static architectural matrices while keeping smooth normals on curtain rods & cloth
   const dynamicCurtainNodes = new Set<TransformNode>(curtainPivots.map((c) => c.node));
   root.getChildMeshes(false).forEach((m) => {
     if (m.parent && dynamicCurtainNodes.has(m.parent as TransformNode)) return;

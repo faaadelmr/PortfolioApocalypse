@@ -79,6 +79,7 @@ function createBoardPbr(
   roughness: number,
   metallic: number
 ): PBRMaterial {
+  tex.anisotropicFilteringLevel = Math.min(8, scene.getEngine().getCaps().maxAnisotropy || 4);
   const mat = new PBRMaterial(name, scene);
   mat.albedoColor = Color3.FromHexString(colorHex);
   mat.roughness = roughness;
@@ -930,8 +931,8 @@ export function createProfileWallBoard(scene: Scene): ProfileWallBoardController
       const iw = r.w - (ix - r.x) - 16;
 
       ctx.fillStyle = '#1b1510';
-      ctx.font = 'bold 26px sans-serif';
-      ctx.fillText(profile.name, ix, r.y + 76);
+      ctx.font = 'bold 22px sans-serif';
+      ctx.fillText(truncateText(ctx, profile.name, iw), ix, r.y + 76);
 
       ctx.fillStyle = '#993e18';
       ctx.font = 'bold 15px monospace';
@@ -990,8 +991,8 @@ export function createProfileWallBoard(scene: Scene): ProfileWallBoardController
       ctx.fillStyle = '#2d251d';
       ctx.fillRect(r.x + 18, r.y + r.h - 40, r.w - 36, 28);
       ctx.fillStyle = '#f1d6a8';
-      ctx.font = 'bold 13px monospace';
-      ctx.fillText(profile.education, r.x + 28, r.y + r.h - 21);
+      ctx.font = 'bold 12px monospace';
+      ctx.fillText(truncateText(ctx, profile.education, r.w - 52), r.x + 26, r.y + r.h - 21);
     }
 
     // --- 3. PINNED A4 ATS CV DOCUMENT SHEET (RIGHT COLUMN — public/resume/ats.pdf) ---
@@ -1018,8 +1019,8 @@ export function createProfileWallBoard(scene: Scene): ProfileWallBoardController
       // Authentic miniature header of ats.pdf
       const mx = r.x + 22;
       ctx.fillStyle = '#111827';
-      ctx.font = 'bold 23px sans-serif';
-      ctx.fillText(profile.name, mx, r.y + 44);
+      ctx.font = 'bold 19px sans-serif';
+      ctx.fillText(truncateText(ctx, profile.name, r.w - 170), mx, r.y + 44);
       ctx.fillStyle = '#4b5563';
       ctx.font = '14px sans-serif';
       ctx.fillText('Web Developer  ·  IT Junior', mx, r.y + 66);
@@ -1114,7 +1115,7 @@ export function createProfileWallBoard(scene: Scene): ProfileWallBoardController
       ctx.font = '10.5px sans-serif';
       ctx.fillText('Univ. Dian', colRX, r.y + 422);
       ctx.fillText('Nusantara', colRX, r.y + 436);
-      ctx.fillText('2022-2026', colRX, r.y + 452);
+      ctx.fillText('Lulus 2026', colRX, r.y + 452);
 
       // Prominent Interactive Bottom Action Bar on CV Sheet
       ctx.fillStyle = isHov ? '#b85c16' : '#1b2430';

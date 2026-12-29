@@ -43,7 +43,8 @@ async function bootstrap() {
   });
   let lowEndMode = detectLowEndDevice(engine);
   const applyResolutionScale = (low: boolean) => {
-    const cap = low ? 1.0 : 1.5;
+    // 1.15x cap + FXAA + Sharpen keeps High mode crisp while cutting HiDPI post-process fillrate ~40%
+    const cap = low ? 1.0 : 1.15;
     engine.setHardwareScalingLevel(1 / Math.min(window.devicePixelRatio || 1, cap));
   };
   applyResolutionScale(lowEndMode);
@@ -98,6 +99,14 @@ async function bootstrap() {
       lighting.setFlashlightEnabled(next);
       return next;
     },
+    onToggleRain: () => {
+      audio.playClick();
+      if (!wastelandRef) return false;
+      const next = !wastelandRef.isRainEnabled();
+      wastelandRef.setRainEnabled(next);
+      audio.setRainEnabled(next);
+      return next;
+    },
     onToggleAudio: () => audio.toggle(),
     onTogglePerformance: () => {
       audio.playClick();
@@ -109,6 +118,17 @@ async function bootstrap() {
     },
     onSyncProject: (projectIndex: number) => {
       propsRef?.projectBoard.setActiveProjectIndex(projectIndex);
+    },
+    onScrollBoard: (dir: -1 | 1) => {
+      const station = cameraController.getCurrentStation();
+      if (station === 'toolrack' && propsRef?.certBoard.scroll(dir)) {
+        audio.playClick();
+      } else if (station === 'workbench' && propsRef?.projectBoard.scroll(dir)) {
+        audio.playClick();
+      }
+    },
+    onMoveInput: (x: number, y: number) => {
+      cameraController.setMoveInput(x, y);
     },
   });
 
@@ -135,11 +155,27 @@ async function bootstrap() {
   );
 
   const shack = buildShack(scene, mats, lighting.shadowGenerator);
+  shack.root.getChildMeshes(false).forEach((m) => {
+    if (
+      m.isVisible &&
+      m.name !== 'shackFloor' &&
+      !m.name.includes('Glass') &&
+      !m.name.startsWith('floorAo')
+    ) {
+      lighting.csmShadowGenerator.addShadowCaster(m, false);
+    }
+  });
 
   hud.setProgress(66, 'Menata meja dev, rak server & galeri sertifikat...');
-  const props = buildToolsAndProps(scene, mats, lighting.shadowGenerator, () => {
-    drawDevMonitorMain(mats.devMonitorMainTexture, elapsed, zombieTotal, getMonitorPreview());
-  });
+  const props = buildToolsAndProps(
+    scene,
+    mats,
+    lighting.shadowGenerator,
+    () => {
+      drawDevMonitorMain(mats.devMonitorMainTexture, elapsed, zombieTotal, getMonitorPreview());
+    },
+    lighting.glowLayer
+  );
   propsRef = props;
   lighting.deskLight.position.copyFrom(props.deskLampPosition);
 
@@ -148,13 +184,30 @@ async function bootstrap() {
   }
 
   hud.setProgress(78, 'Menyiapkan lingkungan luar & memuat model zombi...');
-  const wasteland = buildWasteland(scene, mats, lighting.glowLayer);
+  const wasteland = buildWasteland(scene, mats, lighting.glowLayer, lighting.csmShadowGenerator);
   wastelandRef = wasteland;
   lighting.fireLight.position.copyFrom(wasteland.firePosition).addInPlaceFromFloats(0, 0.55, 0);
-  const horde = await loadGlbZombieHorde(scene);
+  const horde = await loadGlbZombieHorde(scene, lighting.csmShadowGenerator, lighting.glowLayer);
   hordeRef = horde;
   applyPerformanceMode(lowEndMode);
+  hud.syncRainState(wasteland.isRainEnabled());
+  audio.setRainEnabled(wasteland.isRainEnabled());
+  lighting.setRainWetness(wasteland.getRainWetness());
+  lighting.setOnLightningStrike((intensity) => audio.playThunder(intensity));
   drawDevMonitorMain(mats.devMonitorMainTexture, 0, zombieTotal, getMonitorPreview());
+
+  // Unlock storm rain + thunder soundscape automatically on first user gesture (unless user muted)
+  const unlockStormAudio = (ev: Event) => {
+    const target = ev.target as HTMLElement | null;
+    if (target?.closest('#btn-audio')) return;
+    if (audio.enable()) {
+      hud.syncAudioState(true);
+    }
+    window.removeEventListener('pointerdown', unlockStormAudio);
+    window.removeEventListener('keydown', unlockStormAudio);
+  };
+  window.addEventListener('pointerdown', unlockStormAudio, { passive: true });
+  window.addEventListener('keydown', unlockStormAudio);
 
   const interaction = createInteractionSystem(
     scene,
@@ -253,17 +306,29 @@ async function bootstrap() {
       );
     }
 
-    // 5. Animate lighting & flickering exterior streetlight/car headlight
+    // 5. Animate lighting, 50mm f/8 focus, rain wetness + SSR, streetlight/car & grass
+    lighting.setFocusDistance(cameraController.getFocusDistance());
     lighting.update(elapsed, dt, lampWorldPos);
-    wasteland.update(elapsed);
+    const flashlightOn = lighting.isFlashlightEnabled();
+    wasteland.update({
+      time: elapsed,
+      dt,
+      moonIntensity: lighting.moonLight.intensity,
+      fireIntensity: lighting.fireLight.intensity,
+      playerPos: cameraController.camera.position,
+      cameraForward,
+      flashlightOn,
+    });
+    lighting.setRainWetness(wasteland.getRainWetness());
 
-    // 6. Animate lifelike zombie horde outside the shack (aware of player & flashlight!)
+    // 6. Animate lifelike zombie horde outside the shack (aware of player, flashlight & rain!)
     horde.update({
       time: elapsed,
       dt,
       playerPos: cameraController.camera.position,
       cameraForward,
-      flashlightOn: lighting.isFlashlightEnabled(),
+      flashlightOn,
+      rainWetness: wasteland.getRainWetness(),
     });
 
     // 7. Animate barricade plank rattle & hovered 3D sticky note lift
@@ -294,6 +359,8 @@ async function bootstrap() {
   // Clean GPU & DOM disposal on unload
   window.addEventListener('beforeunload', () => {
     window.removeEventListener('resize', onResize);
+    window.removeEventListener('pointerdown', unlockStormAudio);
+    window.removeEventListener('keydown', unlockStormAudio);
     interaction.dispose();
     props.dispose();
     cameraController.dispose();

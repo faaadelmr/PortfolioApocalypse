@@ -83,6 +83,7 @@ export function createInteractionSystem(
   let hoveredStation: Exclude<StationId, 'overview'> | null = null;
   let hoveredSkillNoteId: string | null = null;
   let hoveredBoardUnderCursor: 'cert' | 'project' | null = null;
+  let activeTapPointerId: number | null = null;
   let pointerDownX = 0;
   let pointerDownY = 0;
   let pointerDownTime = 0;
@@ -177,7 +178,7 @@ export function createInteractionSystem(
             callbacks.onHover(
               {
                 action: 'Klik buka & unduh PDF',
-                title: 'Resume Fadel Muhamad Rifai',
+                title: 'Resume Fadel Muhamad Rifai, S.Kom',
                 sub: 'Lihat atau unduh ats.pdf langsung',
               },
               clientX,
@@ -187,8 +188,8 @@ export function createInteractionSystem(
             callbacks.onHover(
               {
                 action: 'Klik buka profil',
-                title: 'Profil Fadel Muhamad Rifai',
-                sub: 'IT Junior & Web Developer · ISOmedik · UNDIRA',
+                title: 'Profil Fadel Muhamad Rifai, S.Kom',
+                sub: 'IT Junior & Web Developer · S.Kom UNDIRA',
               },
               clientX,
               clientY
@@ -198,7 +199,7 @@ export function createInteractionSystem(
               {
                 action: 'Klik baca perjalanan',
                 title: 'Dari Administrasi Klaim Hingga IT Junior',
-                sub: 'Perjalanan karier & pendidikan S.Kom UNDIRA',
+                sub: 'Perjalanan karier & lulusan S.Kom UNDIRA',
               },
               clientX,
               clientY
@@ -487,19 +488,27 @@ export function createInteractionSystem(
     const evt = pointerInfo.event as PointerEvent;
 
     if (pointerInfo.type === PointerEventTypes.POINTERDOWN) {
+      activeTapPointerId = evt.pointerId;
       pointerDownX = evt.clientX;
       pointerDownY = evt.clientY;
       pointerDownTime = performance.now();
     } else if (pointerInfo.type === PointerEventTypes.POINTERMOVE) {
+      // Skip ghost hover tooltips on touch screens
+      if (evt.pointerType === 'touch') return;
       if (evt.buttons !== 0) {
         if (hoveredStation || hoveredSkillNoteId) clearHover();
         return;
       }
       handlePointerMove(evt.clientX, evt.clientY);
     } else if (pointerInfo.type === PointerEventTypes.POINTERUP) {
+      if (activeTapPointerId !== null && evt.pointerId !== activeTapPointerId) return;
+      activeTapPointerId = null;
       const dist = Math.hypot(evt.clientX - pointerDownX, evt.clientY - pointerDownY);
       const elapsed = performance.now() - pointerDownTime;
-      if (dist < 7 && elapsed < 380) {
+      const isTouch = evt.pointerType === 'touch';
+      const maxDist = isTouch ? 20 : 8;
+      const maxMs = isTouch ? 520 : 380;
+      if (dist < maxDist && elapsed < maxMs) {
         handleClick(evt.clientX, evt.clientY);
       }
     }

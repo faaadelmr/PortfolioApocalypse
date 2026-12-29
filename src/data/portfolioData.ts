@@ -213,7 +213,7 @@ export const STATION_CONTENT: Record<Exclude<StationId, 'overview'>, StationCont
     hoverSub: 'Profil, Perjalanan Karier ISOmedik & Resume (PDF)',
     footerLabel: 'Berkas Profil & Resume',
     profile: {
-      name: 'Fadel Muhamad Rifai',
+      name: 'Fadel Muhamad Rifai, S.Kom',
       callsign: 'FADEL, bukan PADEL',
       role: 'IT Junior & Web Developer',
       badge: 'ISOmedik · Tangerang, Indonesia',
@@ -223,20 +223,20 @@ export const STATION_CONTENT: Record<Exclude<StationId, 'overview'>, StationCont
       email: 'faaadelmr@outlook.co.id',
       phone: '085156630686',
       website: 'faaadelmr.dev',
-      education: 'S.Kom Ilmu Komputer · Universitas Dian Nusantara (2022-2026)',
+      education: 'Sarjana Ilmu Komputer (S.Kom) · Universitas Dian Nusantara (Lulus 2026)',
     },
     intro:
       'Manusia yang antusias dengan website, game, PC, dan teknologi lainnya. Suka mempelajari teknologi baru serta membuat sesuatu yang mempermudah pekerjaan ataupun kegiatan sehari-hari. I use AI btw.',
     telemetry: [
       { label: 'Posisi Saat Ini', value: 'IT Junior · ISOmedik', tone: 'ok' },
-      { label: 'Pendidikan', value: 'S.Kom UNDIRA (2022-2026)', tone: 'normal' },
+      { label: 'Pendidikan', value: 'S.Kom UNDIRA · Lulus 2026', tone: 'ok' },
     ],
     entries: [
       {
         title: 'Dari Administrasi Klaim Hingga IT Junior',
         meta: 'NOV 2023 - SEKARANG',
         description:
-          'Saya mulai bekerja di ISOmedik dari posisi non-IT sambil kuliah Ilmu Komputer di Universitas Dian Nusantara. Awalnya mengurus administrasi klaim harian, lalu pindah ke rekonsiliasi keuangan rumah sakit. Dari pekerjaan itu saya mulai membuat alat bantu sendiri sampai akhirnya masuk ke tim IT sebagai IT Junior.',
+          'Saya mulai bekerja di ISOmedik dari posisi non-IT sambil menyelesaikan kuliah Ilmu Komputer di Universitas Dian Nusantara hingga lulus S.Kom pada 2026. Awalnya mengurus administrasi klaim harian, lalu pindah ke rekonsiliasi keuangan rumah sakit. Dari pekerjaan itu saya mulai membuat alat bantu sendiri sampai akhirnya masuk ke tim IT sebagai IT Junior.',
       },
       {
         title: 'IT Junior, ISOmedik',
